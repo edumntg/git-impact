@@ -1,6 +1,8 @@
 # git-impact
 
-**A semantic Git context and symbol-level impact engine built exclusively for AI agents, written in Rust.**
+**A semantic Git context and symbol-level blast-radius engine built exclusively for AI agents, written in Rust.**
+
+> **For AI Agents:** See [`SKILL.md`](./SKILL.md) for compact, zero-fluff usage instructions.
 
 ---
 
@@ -8,39 +10,46 @@
 
 Standard `git` commands (`git diff`, `git log`, `git blame`) were designed for human developers reading terminal output:
 
-1. **No Symbol Awareness:** `git diff` shows line-by-line text hunks, not *which functions, structs, or public interfaces* were modified or broken.
-2. **Missing Blast Radius:** When an agent edits a function, `git` cannot tell it which downstream files, modules, or test suites depend on that symbol.
-3. **Noisy History:** Fetching context with `git log` or `git blame` dumps commit hashes, author emails, and formatting noise instead of concise architectural rationale.
+1. **No Symbol Awareness:** `git diff` shows line-by-line text hunks, not *which functions, structs, or signatures* were added, modified, or broken.
+2. **Missing Blast Radius:** When an agent edits a function, `git` cannot tell it which downstream files or test suites reference that symbol.
+3. **Noisy History:** Fetching context with `git log` dumps commit boilerplate and unrelated diffs instead of concise symbol-scoped history.
 
 ## The Solution
 
-`git-impact` combines pure-Rust Git inspection (`gix` / `git2`) with `tree-sitter` symbol indexing to answer the exact questions coding agents ask before and after making changes:
+`git-impact` combines fast Git plumbing with parallel `tree-sitter` AST parsing (Rust, Python, JS/TS, Go):
 
-- **Semantic Diffs:** Summarize working-tree or branch diffs by symbol (`modified fn parse_config`, `added field User::role`, `removed impl Display for Error`) rather than raw line offsets.
-- **Blast Radius Analysis:** Given a diff or commit range, compute which files and symbols reference the changed definitions—and which tests are most relevant to run.
-- **Token-Compact History:** Distill `blame` and `log` into minimal, structured JSON explaining *why* a symbol changed recently without dumping full patches.
-- **Conflict Pre-Diagnosis:** Structure merge conflicts by affected symbol and side-by-side semantic intent rather than raw `<<<<<<<` markers.
+- **Semantic Diff (`diff`):** Classifies every changed AST symbol as `added`, `removed`, `modified`, or `signature_changed` with old/new signatures.
+- **Blast Radius & Test Discovery (`blast-radius`):** Scans the repository in parallel (`rayon` + `ignore`) for references to changed symbols and flags `candidate_tests`.
+- **Symbol-Scoped History (`history`):** Resolves a symbol's exact line span via `tree-sitter` and returns only the compact commits that touched it.
 
-## Planned Interface
+## Benchmarks (Before vs. After)
+
+Measured using [`bench/benchmark.sh`](./bench/benchmark.sh) on a 40-function Rust repository with signature and body edits across functions:
+
+| Operation | Latency | Output Size | Est. Tokens (~4B/tok) | Notes |
+| --- | --- | --- | --- | --- |
+| Before: raw `git diff` | 7 ms | 5,273 bytes | ~1,319 tokens | Raw line hunks, no symbol or caller info |
+| After: `git-impact diff` | **17 ms** | **3,329 bytes** | **~833 tokens** | **36.8% fewer tokens**, classified by symbol & signature change |
+| After: `git-impact blast-radius --json` | **22 ms** | 9,180 bytes | ~2,295 tokens | Single-call diff + repo-wide caller scan + candidate tests |
+
+## Usage
 
 ```bash
-# Summarize staged/unstaged changes by symbol instead of raw text hunks
-git-impact diff --semantic --json
+cargo build --release
 
-# Find downstream references and candidate tests affected by current changes
+# Summarize working-tree or branch changes by AST symbol
+git-impact diff --json
+
+# Find downstream references and candidate tests impacted by current changes
 git-impact blast-radius --base main --json
 
-# Compact history for a specific symbol
-git-impact history src/lib.rs --symbol Engine::run --limit 5 --json
+# Compact commit history for a single symbol
+git-impact history src/symbols.rs --symbol resolve_symbol --limit 5 --json
 ```
 
-## Why Rust
+## Testing
 
-- **Native Git & AST Performance:** Combining `gitoxide` (`gix`) with `tree-sitter` and `rayon` allows walking commit trees and parsing changed files in parallel in milliseconds.
-- **Zero External Dependencies:** Works anywhere as a single binary without spawning dozens of `git` subprocesses.
-
-## Roadmap
-
-- [ ] **Phase 1 (MVP):** Semantic working-tree and commit-range diffing (`tree-sitter` + `gix`/`git2`) with compact JSON output.
-- [ ] **Phase 2:** Cross-file reference & test-impact graph for Rust, TypeScript, Python, and Go.
-- [ ] **Phase 3:** Semantic merge-conflict analyzer and MCP server mode.
+```bash
+cargo test
+./bench/benchmark.sh
+```
