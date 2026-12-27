@@ -24,6 +24,18 @@ Standard `git` commands (`git diff`, `git log`, `git blame`) were designed for h
 
 ## Benchmarks (Before vs. After)
 
+### 1. Real-World Open-Source Benchmark (`BurntSushi/ripgrep`)
+
+Measured using [`bench/benchmark_real.sh`](./bench/benchmark_real.sh) on real commit range `HEAD~15..496a9db` of [`BurntSushi/ripgrep`](https://github.com/BurntSushi/ripgrep):
+
+| Operation | Before (Raw `git`) | After (`git-impact`) | Savings |
+| --- | --- | --- | --- |
+| Diff over 15 commits (`git diff HEAD~15` vs `git-impact diff`) | 47 ms, ~21,845 tokens | **382 ms, ~1,890 tokens** | **91.3% fewer tokens (11.6x)** |
+| Blast radius + candidate tests (`git-impact blast-radius --json`) | Multiple `git` + `rg` calls | **413 ms, ~7,172 tokens** | Single-call symbol + caller + test graph |
+| Symbol history (`git log -n 5 -p searcher/mod.rs` vs `git-impact history`) | 8 ms, ~12,047 tokens | **24 ms, ~67 tokens** | **99.4% fewer tokens (179.8x)** |
+
+### 2. Controlled Multi-Function Refactor Benchmark
+
 Measured using [`bench/benchmark.sh`](./bench/benchmark.sh) on a 40-function Rust repository with signature and body edits across functions:
 
 | Operation | Latency | Output Size | Est. Tokens (~4B/tok) | Notes |
