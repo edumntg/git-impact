@@ -25,15 +25,19 @@ Standard `git` commands (`git diff`, `git log`, `git blame`) were designed for h
 
 ## Current behavior
 
-`blast-radius` visits identifier nodes, including short names, Unicode and interpolated expressions. It skips comments, literal text and declaration names. For direct Python imports it checks for a separate local definition. The default diff compares HEAD with the working tree, including staged changes.
+By default, `blast-radius` compares HEAD to the working tree including staged edits. `--staged` builds the graph from the index. `--range A..B` reads B, and `A...B` compares B with the merge base. A proactive `--symbol path#name` limits the starting definition to one repository-relative file.
 
-Treat candidate tests as a starting point. The scan uses the current checkout and cannot resolve every alias, dynamic dispatch or transitive dependency. Keep the full test suite as the final check.
+The graph follows local callers and up to three file crossings by default. It handles Python packages and relative imports, relative JS/TS imports, re-exports and static CommonJS bindings, Rust module paths and grouped imports, and Go package references within a root module. Aliases can carry a change through multiple callers. Cycles terminate.
 
-**Verification** · 5 tests passed on macOS and Linux. [Regression cases](tests/reliability.rs) · [CI runs](https://github.com/edumntg/git-impact/actions/workflows/test.yml)
+Each hit includes `depth`, an example file path in `via` and the strongest `evidence`. For example, a two-hop change may reach `tests/test_api.py` via `pkg/billing.py → pkg/service.py → tests/test_api.py`. Use `--resolved-only` to keep import and package paths and exclude direct name-only guesses. Guesses never propagate.
+
+Candidate tests are a starting point. A static import can be unused. Shadowing, wildcard exports, custom module roots, workspace aliases, dynamic imports and runtime dispatch can cause misses or extra hits. Run the full suite before shipping.
+
+**Verification** · [Graph and snapshot tests](tests/graph.rs) · [Regression cases](tests/reliability.rs) · [CI runs](https://github.com/edumntg/git-impact/actions/workflows/test.yml)
 
 ## Measuring output
 
-The fixture produced 4,498 bytes with `git diff -U0`, 3,330 for the symbol diff and 9,189 for the JSON impact report. Compare the symbol summary with `git diff -U0`. The full impact report can be larger because it adds references and test paths.
+The fixture produced 4,498 bytes with `git diff -U0`, 3,330 for the symbol diff and 9,340 for the JSON impact report. Compare the symbol summary with `git diff -U0`. The full impact report can be larger because it adds references and test paths.
 
 These are sample output sizes from a macOS release build. The scripts use Python 3 to measure elapsed time and bytes, check exit codes and estimate tokens at four bytes each. Measure full tasks separately to evaluate cost or success rates. [Earlier measurements](https://github.com/edumntg/git-impact/blob/426bdb650814308bc9071164d7ff2aab6f6b54c2/README.md#benchmarks-before-vs-after)
 
@@ -69,7 +73,8 @@ git-impact diff --range HEAD~5..HEAD --json
 # Proactive blast-radius check BEFORE editing a symbol, or from current diff
 git-impact blast-radius --symbol compute_blast_radius --json
 git-impact blast-radius --base main --json
-git-impact blast-radius --symbol go --json
+git-impact blast-radius --symbol 'src/git.rs#snapshot' --max-depth 2 --resolved-only --json
+git-impact blast-radius --staged --max-depth 1 --json
 
 # Compact commit history or blame summary for a single symbol or line range
 git-impact history src/impact.rs --symbol compute_blast_radius --limit 5 --json

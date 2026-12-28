@@ -60,6 +60,25 @@ pub fn repo_root(path: &Path) -> Result<PathBuf> {
     Ok(PathBuf::from(out.trim()))
 }
 
+pub(crate) fn range_endpoints(repo: &Path, range: &str) -> Result<(String, String)> {
+    let triple = range.contains("...");
+    let (left, right) = range
+        .split_once(if triple { "..." } else { ".." })
+        .unwrap_or((range, "HEAD"));
+    let a = if left.is_empty() { "HEAD" } else { left };
+    let b = if right.is_empty() { "HEAD" } else { right };
+    anyhow::ensure!(
+        !a.starts_with('-') && !b.starts_with('-'),
+        "Invalid revision"
+    );
+    let old = if triple {
+        run_git(repo, &["merge-base", a, b])?.trim().to_owned()
+    } else {
+        a.to_owned()
+    };
+    Ok((old, b.to_owned()))
+}
+
 pub fn changed_files(
     repo: &Path,
     base: Option<&str>,
@@ -71,7 +90,14 @@ pub fn changed_files(
         args.push("--cached");
     }
     if let Some(r) = range {
+        anyhow::ensure!(
+            !staged && !r.starts_with('-'),
+            "Expected a revision range without --staged"
+        );
         args.push(r);
+        if !r.contains("..") {
+            args.push("HEAD");
+        }
     } else if let Some(b) = base {
         args.push(b);
     } else if !staged && run_git(repo, &["rev-parse", "--verify", "HEAD"]).is_ok() {
@@ -317,4 +343,33 @@ pub fn repo_status_summary(repo: &Path) -> Result<RepoStatusSummary> {
         renamed,
         untracked,
     })
+}
+
+/// Read both imports and call sites from the same tree used by the diff.
+/// None selects the index, including staged files missing from the checkout.
+pub(crate) fn snapshot(repo: &Path, rev: Option<&str>) -> Result<Vec<(String, String)>> {
+    let list = match rev {
+        Some(commit) => run_git(repo, &["ls-tree", "-rz", "--name-only", commit, "--"])?,
+        None => run_git(repo, &["ls-files", "--cached", "-z"])?,
+    };
+    let files: Vec<_> = list
+        .split_terminator('\0')
+        .filter(|p| matches!(*p,"go.mod"|"Cargo.toml") || crate::ast::Lang::from_path(Path::new(p)).is_some())
+        .collect();
+    let specs: Vec<_> = files
+        .iter()
+        .map(|f| format!("{}:{f}", rev.unwrap_or("")))
+        .collect();
+    let mut data = batch_read_blobs(repo, &specs)?;
+    files
+        .into_iter()
+        .zip(specs)
+        .map(|(file, spec)| {
+            Ok((
+                file.to_owned(),
+                data.remove(&spec)
+                    .with_context(|| format!("Missing or non-UTF8 source {file}"))?,
+            ))
+        })
+        .collect()
 }

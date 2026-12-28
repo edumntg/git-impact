@@ -1,0 +1,307 @@
+//! Parse bindings separately from ordinary identifiers so a local alias can
+//! carry an upstream symbol through a consumer or an explicit re-export.
+use crate::ast::Lang;
+use anyhow::{Context, Result};
+use std::collections::BTreeSet;
+use tree_sitter::Node;
+
+#[derive(Default)]
+pub(super) struct Unit {
+    pub definitions: BTreeSet<String>,
+    pub imports: Vec<Binding>,
+    pub refs: Vec<Reference>,
+    pub test: bool,
+    pub default: Option<String>,
+    pub package: Option<String>,
+}
+pub(super) struct Binding {
+    pub module: String,
+    pub remote: String, // empty for namespace bindings
+    pub local: String,
+    pub line: usize,
+}
+pub(super) struct Reference {
+    pub name: String,
+    pub qualifier: String,
+    pub owner: String,
+    pub line: usize,
+}
+
+fn text<'a>(n: Node, src: &'a str) -> &'a str {
+    &src[n.byte_range()]
+}
+fn field<'a>(n: Node, key: &str, src: &'a str) -> &'a str {
+    n.child_by_field_name(key)
+        .map(|v| text(v, src))
+        .unwrap_or("")
+}
+fn unquote(value: &str) -> &str {
+    value.trim_matches(['\'', '"', '\x60'])
+}
+
+impl Unit {
+    fn bind(&mut self, module: &str, remote: &str, local: &str, node: Node) {
+        self.imports.push(Binding {
+            module: module.into(),
+            remote: remote.into(),
+            local: if local.is_empty() {
+                remote.into()
+            } else {
+                local.into()
+            },
+            line: node.start_position().row + 1,
+        });
+    }
+
+    fn python(&mut self, n: Node, src: &str) {
+        let from = field(n, "module_name", src);
+        let mut c = n.walk();
+        for item in n.children_by_field_name("name", &mut c) {
+            let (name, alias) = if item.kind() == "aliased_import" {
+                (field(item, "name", src), field(item, "alias", src))
+            } else {
+                (text(item, src), "")
+            };
+            if from.is_empty() {
+                self.bind(name, "", if alias.is_empty() { name } else { alias }, item);
+            } else {
+                self.bind(from, name, alias, item);
+            }
+        }
+        if n.named_child(n.named_child_count().saturating_sub(1))
+            .is_some_and(|v| v.kind() == "wildcard_import")
+        {
+            self.bind(from, "*", "*", n);
+        }
+    }
+
+    fn javascript(&mut self, n: Node, src: &str, module: &str) {
+        let mut c = n.walk();
+        for item in n.named_children(&mut c) {
+            match item.kind() {
+                "import_clause" | "named_imports" | "export_clause" => {
+                    self.javascript(item, src, module)
+                }
+                "namespace_import" => {
+                    if let Some(id) = item.named_child(0) {
+                        self.bind(module, "", text(id, src), id)
+                    }
+                }
+                "import_specifier" | "export_specifier" => self.bind(
+                    module,
+                    field(item, "name", src),
+                    field(item, "alias", src),
+                    item,
+                ),
+                "identifier" if n.kind() == "import_clause" => {
+                    self.bind(module, "default", text(item, src), item)
+                }
+                _ => {}
+            }
+        }
+        if n.kind() == "export_statement" && n.children(&mut n.walk()).any(|v| v.kind() == "*") {
+            self.bind(module, "*", "*", n);
+        }
+    }
+
+    fn commonjs(&mut self, n: Node, src: &str) -> Option<()> {
+        let value = n.child_by_field_name("value")?;
+        if value.kind() != "call_expression" || field(value, "function", src) != "require" {
+            return None;
+        }
+        let args = value.child_by_field_name("arguments")?;
+        let arg = args.named_child(0)?;
+        if args.named_child_count() != 1 || arg.kind() != "string" {
+            return None;
+        }
+        let module = unquote(text(arg, src));
+        let name = n.child_by_field_name("name")?;
+        match name.kind() {
+            "identifier" => self.bind(module, "", text(name, src), name),
+            "object_pattern" => {
+                let mut cursor = name.walk();
+                for item in name.named_children(&mut cursor) {
+                    match item.kind() {
+                        "shorthand_property_identifier_pattern" => {
+                            self.bind(module, text(item, src), "", item)
+                        }
+                        "pair_pattern" => self.bind(
+                            module,
+                            field(item, "key", src),
+                            field(item, "value", src),
+                            item,
+                        ),
+                        _ => {}
+                    }
+                }
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
+    fn rust(&mut self, n: Node, src: &str, prefix: &str) {
+        match n.kind() {
+            "scoped_use_list" => {
+                let path = format!("{prefix}{}::", field(n, "path", src));
+                if let Some(list) = n.child_by_field_name("list") {
+                    self.rust(list, src, &path)
+                }
+            }
+            "use_list" => {
+                let mut c = n.walk();
+                for item in n.named_children(&mut c) {
+                    self.rust(item, src, prefix)
+                }
+            }
+            _ => {
+                let raw = if n.kind() == "use_as_clause" {
+                    field(n, "path", src)
+                } else {
+                    text(n, src)
+                };
+                let path = format!("{prefix}{raw}");
+                if let Some((module, remote)) = path.rsplit_once("::") {
+                    self.bind(module, remote, field(n, "alias", src), n);
+                }
+            }
+        }
+    }
+
+    fn visit(&mut self, n: Node, kind: Option<&str>, lang: Lang, src: &str, owner: &str) {
+        let mut scope = owner;
+        self.test |= match (lang, n.kind()) {
+            (Lang::Rust, "attribute_item") => {
+                text(n, src) == "#[test]" || text(n, src).ends_with("::test]")
+            }
+            (Lang::Python, "function_definition") => field(n, "name", src).starts_with("test_"),
+            (Lang::Go, "function_declaration") => field(n, "name", src).starts_with("Test"),
+            _ => false,
+        };
+        match n.kind() {
+            "import_from_statement" | "import_statement" if lang == Lang::Python => {
+                return self.python(n, src)
+            }
+            "import_statement" | "export_statement"
+                if n.child_by_field_name("source").is_some()
+                    || n.named_child(0)
+                        .is_some_and(|x| x.kind() == "export_clause") =>
+            {
+                return self.javascript(n, src, unquote(field(n, "source", src)));
+            }
+            "export_statement" if n.children(&mut n.walk()).any(|v| v.kind() == "default") => {
+                let name = n
+                    .child_by_field_name("declaration")
+                    .map(|v| field(v, "name", src))
+                    .unwrap_or_else(|| field(n, "value", src));
+                if !name.is_empty() {
+                    self.default = Some(name.into());
+                }
+            }
+            "use_declaration" => {
+                if let Some(arg) = n.child_by_field_name("argument") {
+                    self.rust(arg, src, "");
+                }
+                return;
+            }
+            "import_spec" if lang == Lang::Go => {
+                let module = unquote(field(n, "path", src));
+                let alias = field(n, "name", src);
+                let local = if alias.is_empty() {
+                    module.rsplit('/').next().unwrap_or(module)
+                } else {
+                    alias
+                };
+                self.bind(module, if local == "." { "*" } else { "" }, local, n);
+                return;
+            }
+            "package_clause" if lang == Lang::Go => {
+                self.package = n.named_child(0).map(|x| text(x, src).to_owned());
+                return;
+            }
+            "variable_declarator" if self.commonjs(n, src).is_some() => return,
+            "function_item"
+            | "function_definition"
+            | "function_declaration"
+            | "method_declaration"
+            | "method_definition"
+            | "class_definition"
+            | "class_declaration"
+            | "variable_declarator"
+            | "struct_item"
+            | "trait_item"
+            | "type_item"
+            | "type_spec"
+            | "const_item"
+            | "enum_item" => {
+                let name = field(n, "name", src);
+                // A local variable initializer still contributes to its enclosing caller.
+                if !name.is_empty() && (n.kind() != "variable_declarator" || owner.is_empty()) {
+                    self.definitions.insert(name.to_owned());
+                    scope = name;
+                }
+            }
+            "identifier"
+            | "type_identifier"
+            | "field_identifier"
+            | "property_identifier"
+            | "shorthand_property_identifier"
+            | "package_identifier" => {
+                let Some(parent) = n.parent() else { return };
+                let declaration = kind == Some("name")
+                    && (parent.kind().ends_with("_definition")
+                        || parent.kind().ends_with("_declaration")
+                        || parent.kind().ends_with("_item")
+                        || matches!(
+                            parent.kind(),
+                            "variable_declarator" | "function_signature" | "type_spec"
+                        ));
+                if declaration {
+                    return;
+                }
+                let qualifier = match (parent.kind(), kind) {
+                    ("member_expression", Some("property")) | ("attribute", Some("attribute")) => {
+                        field(parent, "object", src)
+                    }
+                    ("selector_expression", Some("field")) => field(parent, "operand", src),
+                    ("scoped_identifier" | "scoped_type_identifier", Some("name")) => {
+                        field(parent, "path", src)
+                    }
+                    _ => "",
+                };
+                self.refs.push(Reference {
+                    name: text(n, src).to_owned(),
+                    qualifier: qualifier.into(),
+                    owner: owner.into(),
+                    line: n.start_position().row + 1,
+                });
+                return;
+            }
+            _ => {}
+        }
+        let mut c = n.walk();
+        if c.goto_first_child() {
+            loop {
+                if c.node().is_named() {
+                    self.visit(c.node(), c.field_name(), lang, src, scope);
+                }
+                if !c.goto_next_sibling() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn parse(file: &str, source: &str, lang: Lang) -> Result<Unit> {
+    let tree = lang
+        .new_parser()?
+        .parse(source, None)
+        .context("Parser cancelled")?;
+    let mut unit = Unit {
+        test: crate::impact::is_test_file(file),
+        ..Unit::default()
+    };
+    unit.visit(tree.root_node(), None, lang, source, "");
+    Ok(unit)
+}

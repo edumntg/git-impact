@@ -292,8 +292,40 @@ fn walk_python_single(node: Node, src: &str, parent: Option<&str>, out: &mut Vec
     }
 }
 
-fn walk_js_ts_single(lang: Lang, node: Node, src: &str, parent: Option<&str>, out: &mut Vec<SymbolDef>) {
+fn walk_js_ts_single(
+    lang: Lang,
+    node: Node,
+    src: &str,
+    parent: Option<&str>,
+    out: &mut Vec<SymbolDef>,
+) {
     match node.kind() {
+        "lexical_declaration" | "variable_declaration" => {
+            let mut c = node.walk();
+            for decl in node
+                .named_children(&mut c)
+                .filter(|n| n.kind() == "variable_declarator")
+            {
+                if let Some(name) = decl
+                    .child_by_field_name("name")
+                    .filter(|n| n.kind() == "identifier")
+                {
+                    let is_fn = decl.child_by_field_name("value").is_some_and(|v| {
+                        matches!(v.kind(), "arrow_function" | "function_expression")
+                    });
+                    push_sym(
+                        lang,
+                        decl,
+                        src,
+                        parent,
+                        text(name, src).into(),
+                        if is_fn { "fn" } else { "variable" },
+                        Some("value"),
+                        out,
+                    );
+                }
+            }
+        }
         "export_statement" => {
             let mut c = node.walk();
             for ch in node.children(&mut c) {
