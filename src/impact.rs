@@ -238,17 +238,9 @@ pub fn compute_blast_radius(
         (0, syms)
     };
 
-    // Build single-pass O(1) identifier lookup table + 256-entry first-byte bitmap!
     let mut target_names: HashMap<String, HashSet<String>> = HashMap::new();
-    let mut first_byte_mask = [false; 256];
-    let mut min_len = usize::MAX;
-    let mut max_len = 0usize;
-
     for ch in &changed_symbols {
-        if ch.name.len() >= 3 {
-            first_byte_mask[ch.name.as_bytes()[0] as usize] = true;
-            min_len = min_len.min(ch.name.len());
-            max_len = max_len.max(ch.name.len());
+        if !ch.name.is_empty() {
             target_names
                 .entry(ch.name.clone())
                 .or_default()
@@ -268,7 +260,6 @@ pub fn compute_blast_radius(
 
     let repo_files = collect_repo_source_files(repo);
 
-    // Single-pass byte identifier scanner across all files in parallel — ZERO regex engine overhead!
     let mut impacted_files: Vec<ImpactedFile> = repo_files
         .par_iter()
         .filter_map(|abs_path| {
@@ -280,15 +271,9 @@ pub fn compute_blast_radius(
             let content = fs::read_to_string(abs_path).ok()?;
             let is_test = is_test_file(&rel, &content);
 
-            let (refs, match_lines) = scan_file_identifiers(
-                &content,
-                &rel,
-                is_test,
-                &target_names,
-                &first_byte_mask,
-                min_len,
-                max_len,
-            );
+            let lang = Lang::from_path(abs_path)?;
+            let (refs, match_lines) =
+                scan_file_identifiers(repo, lang, &content, &rel, is_test, &target_names)?;
 
             if refs.is_empty() {
                 return None;
@@ -319,67 +304,108 @@ pub fn compute_blast_radius(
     })
 }
 
-/// Scan source bytes in ONE single pass, slicing identifiers `[A-Za-z_$][A-Za-z0-9_$]*` and
-/// probing `target_names` only when the first byte and token length match!
+// Name-based candidates, not a type checker. Only consider identifier nodes,
+// including expressions embedded in interpolated strings and Rust macros.
 fn scan_file_identifiers(
+    repo: &Path,
+    lang: Lang,
     content: &str,
     rel_path: &str,
     is_test: bool,
-    target_names: &HashMap<String, HashSet<String>>,
-    first_byte_mask: &[bool; 256],
-    min_len: usize,
-    max_len: usize,
-) -> (Vec<String>, Vec<usize>) {
-    let bytes = content.as_bytes();
-    let len = bytes.len();
-    let mut i = 0usize;
-    let mut line_no = 1usize;
-
-    let mut matched_syms: BTreeSet<String> = BTreeSet::new();
-    let mut matched_lines: BTreeSet<usize> = BTreeSet::new();
-
-    while i < len {
-        let b = bytes[i];
-        if b == b'\n' {
-            line_no += 1;
-            i += 1;
-        } else if is_ident_start(b) {
-            let start = i;
-            i += 1;
-            while i < len && is_ident_continue(bytes[i]) {
-                i += 1;
-            }
-            let tok_len = i - start;
-            if first_byte_mask[b as usize] && tok_len >= min_len && tok_len <= max_len {
-                let ident = &content[start..i];
-                if let Some(def_files) = target_names.get(ident) {
-                    if is_test || !def_files.contains(rel_path) {
-                        matched_syms.insert(ident.to_string());
-                        if matched_lines.len() < 10 {
-                            matched_lines.insert(line_no);
-                        }
+    targets: &HashMap<String, HashSet<String>>,
+) -> Option<(Vec<String>, Vec<usize>)> {
+    if targets.len() <= 8 && !targets.keys().any(|name| content.contains(name)) {
+        return None;
+    }
+    let tree = lang.new_parser().ok()?.parse(content, None)?;
+    let root = tree.root_node();
+    let mut unrelated = HashSet::new();
+    if lang == Lang::Python {
+        // A top-level "from other import f" binds unqualified f to that module.
+        // Keep qualified calls and unresolved imports as candidates.
+        let mut cursor = root.walk();
+        for stmt in root
+            .named_children(&mut cursor)
+            .filter(|n| n.kind() == "import_from_statement")
+        {
+            let Some(module) = stmt.child_by_field_name("module_name") else {
+                continue;
+            };
+            let module = content[module.byte_range()]
+                .trim_start_matches('.')
+                .replace('.', "/");
+            let mut names = stmt.walk();
+            for binding in stmt.children_by_field_name("name", &mut names) {
+                let name = &content[binding.byte_range()];
+                if let Some(files) = targets.get(name) {
+                    if unrelated_module(repo, &module, name, files) {
+                        unrelated.insert(name);
                     }
                 }
             }
-        } else {
-            i += 1;
         }
     }
-
-    (
-        matched_syms.into_iter().collect(),
-        matched_lines.into_iter().collect(),
-    )
+    let mut symbols = BTreeSet::new();
+    let mut lines = BTreeSet::new();
+    let mut cursor = root.walk();
+    loop {
+        let node = cursor.node();
+        if matches!(
+            node.kind(),
+            "identifier"
+                | "type_identifier"
+                | "field_identifier"
+                | "property_identifier"
+                | "shorthand_property_identifier"
+                | "package_identifier"
+        ) {
+            let ident = &content[node.byte_range()];
+            if let Some(files) = targets.get(ident) {
+                let parent = node.parent()?;
+                let declaration = matches!(cursor.field_name(), Some("name" | "declarator"))
+                    && (parent.kind().ends_with("_definition")
+                        || parent.kind().ends_with("_declaration")
+                        || parent.kind().ends_with("_item")
+                        || matches!(parent.kind(), "variable_declarator" | "function_signature"));
+                let shadowed = unrelated.contains(ident) && parent.kind() != "attribute";
+                if !declaration && !shadowed && (is_test || !files.contains(rel_path)) {
+                    symbols.insert(ident.to_string());
+                    if lines.len() < 10 {
+                        lines.insert(node.start_position().row + 1);
+                    }
+                }
+            }
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return Some((symbols.into_iter().collect(), lines.into_iter().collect()));
+            }
+        }
+    }
 }
 
-#[inline]
-fn is_ident_start(b: u8) -> bool {
-    b.is_ascii_alphabetic() || b == b'_' || b == b'$'
-}
-
-#[inline]
-fn is_ident_continue(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
+fn unrelated_module(repo: &Path, module: &str, name: &str, files: &HashSet<String>) -> bool {
+    if module.is_empty() {
+        return false;
+    }
+    let file = format!("{module}.py");
+    let init = format!("{module}/__init__.py");
+    // Only suppress an import when another local module actually defines
+    // that name. An unknown module may be a re-export of the edited symbol.
+    let defines_name = [&file, &init].iter().any(|candidate| {
+        fs::read_to_string(repo.join(candidate))
+            .ok()
+            .and_then(|source| extract_flat_symbols(Lang::Python, &source).ok())
+            .is_some_and(|symbols| symbols.iter().any(|s| s.id == name))
+    });
+    defines_name
+        && files.iter().all(|s| {
+            let path = Path::new(s);
+            s.ends_with(".py") && !path.ends_with(&file) && !path.ends_with(&init)
+        })
 }
 
 fn collect_repo_source_files(repo: &Path) -> Vec<PathBuf> {

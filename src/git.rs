@@ -66,7 +66,7 @@ pub fn changed_files(
     range: Option<&str>,
     staged: bool,
 ) -> Result<Vec<ChangedFile>> {
-    let mut args = vec!["diff", "-M", "--name-status"];
+    let mut args = vec!["diff", "-M", "--name-status", "-z"];
     if staged {
         args.push("--cached");
     }
@@ -74,27 +74,27 @@ pub fn changed_files(
         args.push(r);
     } else if let Some(b) = base {
         args.push(b);
+    } else if !staged && run_git(repo, &["rev-parse", "--verify", "HEAD"]).is_ok() {
+        // Compare the same snapshots that compute_semantic_diff reads.
+        args.push("HEAD");
     }
+    args.push("--");
     let out = run_git(repo, &args)?;
+    let mut fields = out.split_terminator('\0');
     let mut files = Vec::new();
-    for line in out.lines() {
-        let parts: Vec<&str> = line.split('\t').collect();
-        if parts.len() >= 2 {
-            let status_ch = parts[0].chars().next().unwrap_or('M');
-            if status_ch == 'R' && parts.len() >= 3 {
-                files.push(ChangedFile {
-                    status: "R".to_string(),
-                    old_path: Some(parts[1].to_string()),
-                    path: parts[2].to_string(),
-                });
-            } else {
-                files.push(ChangedFile {
-                    status: status_ch.to_string(),
-                    old_path: None,
-                    path: parts.last().unwrap().to_string(),
-                });
-            }
-        }
+    while let Some(status) = fields.next() {
+        let status = status.chars().next().context("Missing Git status")?;
+        let old_path = if status == 'R' {
+            Some(fields.next().context("Missing rename source")?.to_owned())
+        } else {
+            None
+        };
+        let path = fields.next().context("Missing changed path")?.to_owned();
+        files.push(ChangedFile {
+            status: status.to_string(),
+            old_path,
+            path,
+        });
     }
     Ok(files)
 }
@@ -117,19 +117,17 @@ pub fn batch_read_blobs(repo: &Path, specs: &[String]) -> Result<HashMap<String,
         .spawn()
         .context("Failed to spawn git cat-file --batch")?;
 
-    {
-        let stdin = child.stdin.as_mut().unwrap();
-        for spec in specs {
-            writeln!(stdin, "{}", spec)?;
-        }
-        stdin.flush()?;
-    }
-    drop(child.stdin.take());
-
+    // Drain each reply before sending the next request. Large blob batches
+    // otherwise fill both pipes and block both processes indefinitely.
+    let mut stdin = child.stdin.take().unwrap();
     let mut reader = BufReader::with_capacity(65536, child.stdout.take().unwrap());
     let mut header = String::new();
 
     for spec in specs {
+        if spec.contains('\n') {
+            bail!("Git batch paths cannot contain newlines");
+        }
+        writeln!(stdin, "{spec}")?;
         header.clear();
         if reader.read_line(&mut header)? == 0 {
             break;
@@ -159,7 +157,10 @@ pub fn batch_read_blobs(repo: &Path, specs: &[String]) -> Result<HashMap<String,
         }
     }
 
-    let _ = child.wait();
+    drop(stdin);
+    if !child.wait()?.success() {
+        bail!("git cat-file failed");
+    }
     Ok(result)
 }
 
@@ -253,7 +254,7 @@ pub fn symbol_blame(
     }
 
     let mut list: Vec<BlameAuthorGroup> = groups.into_values().collect();
-    list.sort_by(|a, b| b.lines_owned.cmp(&a.lines_owned));
+    list.sort_by_key(|item| std::cmp::Reverse(item.lines_owned));
     Ok(list)
 }
 
