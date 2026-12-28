@@ -44,11 +44,28 @@ Measured using [`bench/benchmark.sh`](./bench/benchmark.sh) on a 40-function Rus
 | After: `git-impact diff` | **17 ms** | **3,329 bytes** | **~833 tokens** | **36.8% fewer tokens**, classified by symbol & signature change |
 | After: `git-impact blast-radius --json` | **22 ms** | 9,180 bytes | ~2,295 tokens | Single-call diff + repo-wide caller scan + candidate tests |
 
+## Installation
+
+Requires Rust (`rustc` / `cargo` 1.75+) and `git`.
+
+```bash
+git clone https://github.com/edumntg/git-impact.git
+cd git-impact
+
+# Option A: install directly into Cargo's bin directory (~/.cargo/bin)
+cargo install --path .
+
+# Option B: build release binary and copy into PATH
+cargo build --release
+install -m 755 target/release/git-impact ~/.local/bin/git-impact
+
+# Verify installation
+git-impact --version
+```
+
 ## Usage
 
 ```bash
-cargo build --release
-
 # Summarize working-tree or branch changes by AST symbol
 git-impact diff --json
 
@@ -56,12 +73,56 @@ git-impact diff --json
 git-impact blast-radius --base main --json
 
 # Compact commit history for a single symbol
-git-impact history src/symbols.rs --symbol resolve_symbol --limit 5 --json
+git-impact history src/impact.rs --symbol compute_blast_radius --limit 5 --json
 ```
 
-## Testing
+## Testing & Verification
 
 ```bash
+# Run end-to-end tests in a real temporary Git repository
 cargo test
+
+# Quick live smoke test on this repository
+git-impact history src/impact.rs --symbol compute_blast_radius --json
+
+# Run reproducible benchmarks (controlled refactor + real BurntSushi/ripgrep history)
 ./bench/benchmark.sh
+./bench/benchmark_real.sh
+```
+
+## Integrating with AI Agents & Harnesses
+
+### 1. Skills-Compatible Agents (Antigravity, Claude Code, Codex CLI)
+
+Install [`SKILL.md`](./SKILL.md) into your agent's skills directory once `git-impact` is on `PATH`:
+
+```bash
+# Antigravity
+mkdir -p ~/.gemini/antigravity/skills/git-impact && cp SKILL.md ~/.gemini/antigravity/skills/git-impact/
+
+# Claude Code
+mkdir -p ~/.claude/skills/git-impact && cp SKILL.md ~/.claude/skills/git-impact/
+
+# Codex CLI
+mkdir -p ~/.codex/skills/git-impact && cp SKILL.md ~/.codex/skills/git-impact/
+```
+
+### 2. Instruction-File Harnesses (`AGENTS.md`, `CLAUDE.md`, Cursor, Windsurf, Cline)
+
+```markdown
+- Before running tests or opening a PR, run `git-impact blast-radius --json` to see changed symbols, impacted callers, and `candidate_tests`.
+- Use `git-impact history <file> --symbol <Id> --json` instead of raw `git log -p` to understand why a function changed.
+```
+
+### 3. Custom Agent Harnesses / CI Review Pipelines
+
+```python
+import json, subprocess
+
+def get_blast_radius(repo: str = ".", base: str = "main") -> dict:
+    res = subprocess.run(
+        ["git-impact", "--repo", repo, "blast-radius", "--base", base, "--json"],
+        capture_output=True, text=True, check=True,
+    )
+    return json.loads(res.stdout)
 ```
