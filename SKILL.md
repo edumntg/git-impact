@@ -7,6 +7,8 @@ description: Semantic Git status, AST symbol diff, proactive/diff blast-radius a
 
 Reason about Git state, symbol changes, and downstream blast radius in milliseconds.
 
+Use candidate tests for prioritization. Always run the full suite before relying on coverage.
+
 ## Commands
 
 1. **Compact repo status**:

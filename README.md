@@ -23,40 +23,23 @@ Standard `git` commands (`git diff`, `git log`, `git blame`) were designed for h
 - **Proactive & Diff Blast Radius (`blast-radius`):** Scans the repository in parallel for references to changed symbols—or proactively before editing via `--symbol <name>`—and flags `candidate_tests`.
 - **Symbol & Line-Range History & Blame (`history`, `blame`):** Returns compact commit history or grouped commit ownership blame for an exact symbol or `--lines START:END`.
 
-## v0.2 Speed Optimizations (v0.1 → v0.2)
+## Current behavior
 
-`v0.2` replaces sequential per-file `git show` subprocesses with a single persistent `git cat-file --batch` pipe, adds parallel Rayon diffing with thread-local `-O3` `TSParser` pools and `set_included_ranges` leaf-body skeleton skipping, and replaces `N` per-symbol regex loops with a single-pass O(file_bytes) identifier scanner + 256-entry first-byte bitmap:
+`blast-radius` visits identifier nodes, including short names, Unicode and interpolated expressions. It skips comments, literal text and declaration names. For direct Python imports it checks for a separate local definition. The default diff compares HEAD with the working tree, including staged changes.
 
-| Operation on `BurntSushi/ripgrep` (`HEAD~15..496a9db`) | `v0.1` Latency | `v0.2` Latency | Speedup |
-| --- | --- | --- | --- |
-| `git-impact diff --base HEAD~15` | 309.42 ms | **91.16 ms** | **3.39x faster** |
-| `git-impact blast-radius --base HEAD~15 --json` | 366.97 ms | **103.53 ms** | **3.54x faster** |
+Treat candidate tests as a starting point. The scan uses the current checkout and cannot resolve every alias, dynamic dispatch or transitive dependency. Keep the full test suite as the final check.
 
-## Benchmarks (Before vs. After)
+**Verification** · 5 tests passed on macOS and Linux. [Regression cases](tests/reliability.rs) · [CI runs](https://github.com/edumntg/git-impact/actions/workflows/test.yml)
 
-### 1. Real-World Open-Source Benchmark (`BurntSushi/ripgrep`)
+## Measuring output
 
-Measured using [`bench/benchmark_real.sh`](./bench/benchmark_real.sh) on real commit range `HEAD~15..496a9db` of [`BurntSushi/ripgrep`](https://github.com/BurntSushi/ripgrep):
+The fixture produced 4,498 bytes with `git diff -U0`, 3,330 for the symbol diff and 9,189 for the JSON impact report. Compare the symbol summary with `git diff -U0`. The full impact report can be larger because it adds references and test paths.
 
-| Operation | Before (Raw `git`) | After (`git-impact`) | Savings |
-| --- | --- | --- | --- |
-| Diff over 15 commits (`git diff HEAD~15` vs `git-impact diff`) | 47 ms, ~21,845 tokens | **382 ms, ~1,890 tokens** | **91.3% fewer tokens (11.6x)** |
-| Blast radius + candidate tests (`git-impact blast-radius --json`) | Multiple `git` + `rg` calls | **413 ms, ~7,172 tokens** | Single-call symbol + caller + test graph |
-| Symbol history (`git log -n 5 -p searcher/mod.rs` vs `git-impact history`) | 8 ms, ~12,047 tokens | **24 ms, ~67 tokens** | **99.4% fewer tokens (179.8x)** |
-
-### 2. Controlled Multi-Function Refactor Benchmark
-
-Measured using [`bench/benchmark.sh`](./bench/benchmark.sh) on a 40-function Rust repository with signature and body edits across functions:
-
-| Operation | Latency | Output Size | Est. Tokens (~4B/tok) | Notes |
-| --- | --- | --- | --- | --- |
-| Before: raw `git diff` | 7 ms | 5,273 bytes | ~1,319 tokens | Raw line hunks, no symbol or caller info |
-| After: `git-impact diff` | **17 ms** | **3,329 bytes** | **~833 tokens** | **36.8% fewer tokens**, classified by symbol & signature change |
-| After: `git-impact blast-radius --json` | **22 ms** | 9,180 bytes | ~2,295 tokens | Single-call diff + repo-wide caller scan + candidate tests |
+These are sample output sizes from a macOS release build. The scripts use Python 3 to measure elapsed time and bytes, check exit codes and estimate tokens at four bytes each. Measure full tasks separately to evaluate cost or success rates. [Earlier measurements](https://github.com/edumntg/git-impact/blob/426bdb650814308bc9071164d7ff2aab6f6b54c2/README.md#benchmarks-before-vs-after)
 
 ## Installation
 
-Requires Rust (`rustc` / `cargo` 1.75+) and `git`.
+Requires a current stable Rust toolchain and `git`.
 
 ```bash
 git clone https://github.com/edumntg/git-impact.git
@@ -86,6 +69,7 @@ git-impact diff --range HEAD~5..HEAD --json
 # Proactive blast-radius check BEFORE editing a symbol, or from current diff
 git-impact blast-radius --symbol compute_blast_radius --json
 git-impact blast-radius --base main --json
+git-impact blast-radius --symbol go --json
 
 # Compact commit history or blame summary for a single symbol or line range
 git-impact history src/impact.rs --symbol compute_blast_radius --limit 5 --json
