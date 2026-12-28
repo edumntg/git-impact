@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-BIN="${1:-./target/release/git-impact}"
+BIN="${1:-${CARGO_TARGET_DIR:-./target}/release/git-impact}"
 if [ ! -x "$BIN" ]; then
   cargo build --release --quiet
 fi
@@ -44,22 +44,13 @@ open(p, "w").write(txt)
 PY
 
 measure() {
-  local label="$1"
-  shift
-  local start end elapsed_ms bytes tokens
-  start=$(date +%s%3N)
-  local out
-  out=$("$@" 2>&1 || true)
-  end=$(date +%s%3N)
-  elapsed_ms=$((end - start))
-  bytes=${#out}
-  tokens=$(( (bytes + 3) / 4 ))
-  printf "%-38s | %6d ms | %7d bytes | ~%6d tokens\n" "$label" "$elapsed_ms" "$bytes" "$tokens"
+  python3 "$(dirname "$0")/measure.py" "$@"
 }
 
 echo "=== git-impact Before/After Benchmark ==="
 echo "Metric                                 | Latency   | Output Size   | Est. Tokens (~4B/tok)"
 echo "---------------------------------------|-----------|---------------|----------------------"
 measure "Before: raw git diff"                 git -C "$TMP_REPO" diff
+measure "Targeted: git diff -U0" git -C "$TMP_REPO" diff -U0
 measure "After:  git-impact diff"              "$BIN" --repo "$TMP_REPO" diff
 measure "After:  git-impact blast-radius"      "$BIN" --repo "$TMP_REPO" blast-radius --json
