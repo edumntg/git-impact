@@ -2,7 +2,7 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use git_impact::ast::{extract_flat_symbols, find_symbol, Lang};
 use git_impact::git::{repo_root, repo_status_summary, symbol_blame, symbol_history};
-use git_impact::impact::{compute_blast_radius, compute_semantic_diff};
+use git_impact::impact::{blast_radius, compute_semantic_diff};
 use serde::Serialize;
 use std::fs;
 use std::io::{self, BufWriter, Write};
@@ -51,9 +51,15 @@ enum Commands {
         range: Option<String>,
         #[arg(long)]
         staged: bool,
-        /// Optional explicit symbol(s) to query proactively before editing
+        /// Repeatable query by name or repository-relative path#name
         #[arg(long = "symbol")]
         symbols: Vec<String>,
+        /// Maximum dependency hops. Use 1 for direct consumers only.
+        #[arg(long, default_value_t = 3)]
+        max_depth: usize,
+        /// Exclude ambiguous name-only references
+        #[arg(long)]
+        resolved_only: bool,
     },
     /// Compact commit history for a specific symbol or 1-indexed line range
     History {
@@ -209,13 +215,17 @@ fn run() -> Result<()> {
             range,
             staged,
             symbols,
+            max_depth,
+            resolved_only,
         } => {
-            let report = compute_blast_radius(
+            let report = blast_radius(
                 &root,
                 base.as_deref(),
                 range.as_deref(),
                 staged,
                 &symbols,
+                max_depth,
+                resolved_only,
             )?;
             if json {
                 serde_json::to_writer(&mut out, &report)?;
@@ -228,7 +238,16 @@ fn run() -> Result<()> {
                 writeln!(out, "impacted_files: {}", report.impacted_files.len())?;
                 for f in &report.impacted_files {
                     let tag = if f.is_test { "[TEST]" } else { "[SRC] " };
-                    writeln!(out, "  {} {} -> {:?}", tag, f.file, f.referenced_symbols)?;
+                    writeln!(
+                        out,
+                        "  {} {} {:?} [{} depth={}] {}",
+                        tag,
+                        f.file,
+                        f.referenced_symbols,
+                        f.evidence,
+                        f.depth,
+                        f.via.join(" -> ")
+                    )?;
                 }
             }
         }

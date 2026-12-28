@@ -23,7 +23,9 @@ Use candidate tests for prioritization. Always run the full suite before relying
    ```bash
    git-impact blast-radius [--base main] [--staged] --json
    git-impact blast-radius --symbol validate_token --json
+   git-impact blast-radius --symbol 'pkg/auth.py#validate_token' --resolved-only --max-depth 3 --json
    ```
+   Read `via`, `depth` and `evidence` for the strongest path. Name-only guesses are direct hints. Use `--staged` for the index or `--range A..B` for the tree at B. Run the full suite before shipping.
 4. **Symbol or line-range commit history**:
    ```bash
    git-impact history <file> --symbol <QualifiedId> --limit 5 --json
