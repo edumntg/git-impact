@@ -18,9 +18,19 @@ Standard `git` commands (`git diff`, `git log`, `git blame`) were designed for h
 
 `git-impact` combines fast Git plumbing with parallel `tree-sitter` AST parsing (Rust, Python, JS/TS, Go):
 
-- **Semantic Diff (`diff`):** Classifies every changed AST symbol as `added`, `removed`, `modified`, or `signature_changed` with old/new signatures.
-- **Blast Radius & Test Discovery (`blast-radius`):** Scans the repository in parallel (`rayon` + `ignore`) for references to changed symbols and flags `candidate_tests`.
-- **Symbol-Scoped History (`history`):** Resolves a symbol's exact line span via `tree-sitter` and returns only the compact commits that touched it.
+- **Compact Repo Status (`status`):** Branch, HEAD commit, clean flag, and staged/modified/deleted/renamed/untracked file lists without human boilerplate hints.
+- **Semantic Diff (`diff`):** Classifies every changed AST symbol across working tree, `--staged`, `--base`, or `--range A..B` as `added`, `removed`, `modified`, `signature_changed`, or `moved` (via `git mv`).
+- **Proactive & Diff Blast Radius (`blast-radius`):** Scans the repository in parallel for references to changed symbols—or proactively before editing via `--symbol <name>`—and flags `candidate_tests`.
+- **Symbol & Line-Range History & Blame (`history`, `blame`):** Returns compact commit history or grouped commit ownership blame for an exact symbol or `--lines START:END`.
+
+## v0.2 Speed Optimizations (v0.1 → v0.2)
+
+`v0.2` replaces sequential per-file `git show` subprocesses with a single persistent `git cat-file --batch` pipe, adds parallel Rayon diffing with thread-local `-O3` `TSParser` pools and `set_included_ranges` leaf-body skeleton skipping, and replaces `N` per-symbol regex loops with a single-pass O(file_bytes) identifier scanner + 256-entry first-byte bitmap:
+
+| Operation on `BurntSushi/ripgrep` (`HEAD~15..496a9db`) | `v0.1` Latency | `v0.2` Latency | Speedup |
+| --- | --- | --- | --- |
+| `git-impact diff --base HEAD~15` | 309.42 ms | **91.16 ms** | **3.39x faster** |
+| `git-impact blast-radius --base HEAD~15 --json` | 366.97 ms | **103.53 ms** | **3.54x faster** |
 
 ## Benchmarks (Before vs. After)
 
@@ -66,14 +76,20 @@ git-impact --version
 ## Usage
 
 ```bash
-# Summarize working-tree or branch changes by AST symbol
-git-impact diff --json
+# Compact repository status
+git-impact status --json
 
-# Find downstream references and candidate tests impacted by current changes
+# Summarize working-tree, staged, or revision-range changes by AST symbol
+git-impact diff --json
+git-impact diff --range HEAD~5..HEAD --json
+
+# Proactive blast-radius check BEFORE editing a symbol, or from current diff
+git-impact blast-radius --symbol compute_blast_radius --json
 git-impact blast-radius --base main --json
 
-# Compact commit history for a single symbol
+# Compact commit history or blame summary for a single symbol or line range
 git-impact history src/impact.rs --symbol compute_blast_radius --limit 5 --json
+git-impact blame src/impact.rs --symbol compute_blast_radius --json
 ```
 
 ## Testing & Verification

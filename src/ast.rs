@@ -5,29 +5,44 @@ use tree_sitter::{Language, Node, Parser};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
-    Rust,
-    Python,
-    JavaScript,
-    TypeScript,
-    Tsx,
-    Go,
+    Rust = 0,
+    Python = 1,
+    JavaScript = 2,
+    TypeScript = 3,
+    Tsx = 4,
+    Go = 5,
 }
 
 impl Lang {
+    #[inline]
     pub fn from_path(path: &Path) -> Option<Self> {
-        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-        match ext.as_str() {
-            "rs" => Some(Self::Rust),
-            "py" => Some(Self::Python),
-            "js" | "jsx" | "mjs" | "cjs" => Some(Self::JavaScript),
-            "ts" | "mts" | "cts" => Some(Self::TypeScript),
-            "tsx" => Some(Self::Tsx),
-            "go" => Some(Self::Go),
-            _ => None,
+        let ext = path.extension()?.to_str()?;
+        if ext.eq_ignore_ascii_case("rs") {
+            Some(Self::Rust)
+        } else if ext.eq_ignore_ascii_case("py") {
+            Some(Self::Python)
+        } else if ext.eq_ignore_ascii_case("js")
+            || ext.eq_ignore_ascii_case("jsx")
+            || ext.eq_ignore_ascii_case("mjs")
+            || ext.eq_ignore_ascii_case("cjs")
+        {
+            Some(Self::JavaScript)
+        } else if ext.eq_ignore_ascii_case("ts")
+            || ext.eq_ignore_ascii_case("mts")
+            || ext.eq_ignore_ascii_case("cts")
+        {
+            Some(Self::TypeScript)
+        } else if ext.eq_ignore_ascii_case("tsx") {
+            Some(Self::Tsx)
+        } else if ext.eq_ignore_ascii_case("go") {
+            Some(Self::Go)
+        } else {
+            None
         }
     }
 
-    fn ts_language(self) -> Language {
+    #[inline]
+    pub fn ts_language(self) -> Language {
         match self {
             Self::Rust => tree_sitter_rust::LANGUAGE.into(),
             Self::Python => tree_sitter_python::LANGUAGE.into(),
@@ -38,6 +53,14 @@ impl Lang {
         }
     }
 
+    pub fn new_parser(self) -> Result<Parser> {
+        let mut p = Parser::new();
+        p.set_language(&self.ts_language())
+            .map_err(|e| anyhow!("parser init failed: {}", e))?;
+        Ok(p)
+    }
+
+    #[inline]
     fn sep(self) -> &'static str {
         match self {
             Self::Rust => "::",
@@ -58,14 +81,8 @@ pub struct SymbolDef {
 }
 
 pub fn extract_flat_symbols(lang: Lang, source: &str) -> Result<Vec<SymbolDef>> {
-    let mut parser = Parser::new();
-    parser
-        .set_language(&lang.ts_language())
-        .map_err(|e| anyhow!("parser init failed: {}", e))?;
-    let tree = parser
-        .parse(source, None)
-        .ok_or_else(|| anyhow!("tree-sitter parse failed"))?;
-    let mut out = Vec::new();
+    let tree = crate::skeleton::parse_skeleton(lang, source)?;
+    let mut out = Vec::with_capacity(16);
     walk(lang, tree.root_node(), source, None, &mut out);
     Ok(out)
 }
@@ -90,12 +107,20 @@ pub fn find_symbol<'a>(syms: &'a [SymbolDef], query: &str) -> Result<&'a SymbolD
     bail!("Symbol '{}' not found. Available: [{}]", query, avail.join(", "));
 }
 
+#[inline]
 fn text<'a>(n: Node, src: &'a str) -> &'a str {
-    n.utf8_text(src.as_bytes()).unwrap_or("")
+    &src[n.start_byte()..n.end_byte()]
 }
 
 fn collapse(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
+    let mut out = String::with_capacity(s.len());
+    for w in s.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(w);
+    }
+    out
 }
 
 fn sig_of(n: Node, src: &str, body_field: Option<&str>) -> String {
@@ -103,20 +128,29 @@ fn sig_of(n: Node, src: &str, body_field: Option<&str>) -> String {
         .and_then(|f| n.child_by_field_name(f))
         .map(|b| &src[n.start_byte()..b.start_byte()])
         .unwrap_or_else(|| text(n, src).lines().next().unwrap_or(""));
-    collapse(raw)
-        .trim_end_matches('{')
-        .trim_end_matches(':')
-        .trim()
-        .to_string()
+    let mut out = collapse(raw);
+    while out.ends_with('{') || out.ends_with(':') || out.ends_with(' ') {
+        out.pop();
+    }
+    out
 }
 
+#[inline]
 fn qualify(lang: Lang, parent: Option<&str>, name: &str) -> String {
     match parent {
-        Some(p) => format!("{}{}{}", p, lang.sep(), name),
+        Some(p) => {
+            let sep = lang.sep();
+            let mut s = String::with_capacity(p.len() + sep.len() + name.len());
+            s.push_str(p);
+            s.push_str(sep);
+            s.push_str(name);
+            s
+        }
         None => name.to_string(),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_sym(
     lang: Lang,
     n: Node,

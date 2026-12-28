@@ -1,27 +1,36 @@
 ---
 name: git-impact
-description: Semantic Git diff, symbol-level blast-radius analyzer, and symbol commit history for AI agents. Use instead of raw git diff/log/grep when reasoning about change impact and which tests to run.
+description: Semantic Git status, AST symbol diff, proactive/diff blast-radius analyzer, symbol history, and compact blame for AI agents.
 ---
 
 # git-impact
 
-Analyze Git changes by AST symbol rather than raw text hunks.
+Reason about Git state, symbol changes, and downstream blast radius in milliseconds.
 
 ## Commands
 
-1. **Semantic diff** (lists added, removed, modified, and signature-changed symbols):
+1. **Compact repo status**:
    ```bash
-   git-impact diff [--base HEAD|main] [--staged] --json
+   git-impact status --json
    ```
-2. **Blast-radius & impacted test discovery** (finds downstream files and candidate test files referencing changed symbols):
+2. **Semantic AST diff** (`added`, `removed`, `modified`, `signature_changed`, `moved`):
    ```bash
-   git-impact blast-radius [--base HEAD|main] [--staged] --json
+   git-impact diff [--base HEAD|main] [--range A..B] [--staged] --json
    ```
-   Key JSON fields: `changed_symbols`, `impacted_files`, `candidate_tests`.
-3. **Symbol-scoped commit history** (commits touching a specific function/class/struct):
+3. **Blast radius & candidate test discovery** (from current diff OR proactively before editing via `--symbol`):
+   ```bash
+   git-impact blast-radius [--base main] [--staged] --json
+   git-impact blast-radius --symbol validate_token --json
+   ```
+4. **Symbol or line-range commit history**:
    ```bash
    git-impact history <file> --symbol <QualifiedId> --limit 5 --json
+   git-impact history <file> --lines 10:40 --limit 5 --json
+   ```
+5. **Compact symbol or line-range blame summary** (grouped by commit owner):
+   ```bash
+   git-impact blame <file> --symbol <QualifiedId> --json
+   git-impact blame <file> --lines 10:40 --json
    ```
 
-Pass `--repo <dir>` to target a repository outside the current working directory.
-Supports Rust (`.rs`), Python (`.py`), JS/TS (`.js`, `.jsx`, `.ts`, `.tsx`), and Go (`.go`).
+Pass `--repo <dir>` to target another directory. Supports Rust, Python, JS/TS/TSX, and Go.
