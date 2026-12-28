@@ -31,6 +31,17 @@ The graph follows local callers and up to three file crossings by default. It ha
 
 Each hit includes `depth`, an example file path in `via` and the strongest `evidence`. For example, a two-hop change may reach `tests/test_api.py` via `pkg/billing.py → pkg/service.py → tests/test_api.py`. Use `--resolved-only` to keep import and package paths and exclude direct name-only guesses. Guesses never propagate.
 
+For direct hits, `imported_symbols` shows which names actually crossed the file boundary. A change to CPython’s `quote_plus` can also affect consumers of its local caller `urlencode`. The text report distinguishes the two. Python lookup includes the root, `src/` and `Lib/`. One-hop, path-scoped Python queries in resolved mode prefilter likely importers while retaining module paths for shadowing and local callers.
+
+```bash
+# Run in a CPython checkout
+GIT_IMPACT_CACHE_STATS=1 git-impact blast-radius --symbol 'Lib/urllib/parse.py#quote_plus' --max-depth 1 --resolved-only
+```
+
+The disposable parser cache lives in the Git directory under `git-impact-v1/`. Parsed identifiers and bindings are keyed by path and validated against source contents. The graph is resolved again against the chosen snapshot, including changed and removed files. Source reads and hashing still run on warm queries. Damaged entries are rebuilt. Set `GIT_IMPACT_NO_CACHE=1` to skip cache reads and writes. You can remove the directory when idle.
+
+Working files, staged blobs and committed revisions share a decoder for UTF-8, Unicode byte order marks and common Python coding declarations including Latin-1 and KOI8-R. Unrecognized malformed sequences use the Unicode replacement character, so affected names may be incomplete.
+
 Candidate tests are a starting point. A static import can be unused. Shadowing, wildcard exports, custom module roots, workspace aliases, dynamic imports and runtime dispatch can cause misses or extra hits. Run the full suite before shipping.
 
 **Verification** · [Graph and snapshot tests](tests/graph.rs) · [Regression cases](tests/reliability.rs) · [CI runs](https://github.com/edumntg/git-impact/actions/workflows/test.yml)

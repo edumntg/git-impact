@@ -25,7 +25,7 @@ Use candidate tests for prioritization. Always run the full suite before relying
    git-impact blast-radius --symbol validate_token --json
    git-impact blast-radius --symbol 'pkg/auth.py#validate_token' --resolved-only --max-depth 3 --json
    ```
-   Read `via`, `depth` and `evidence` for the strongest path. Name-only guesses are direct hints. Use `--staged` for the index or `--range A..B` for the tree at B. Run the full suite before shipping.
+   Read `via`, `depth` and `evidence` for the strongest path. Check `imported_symbols` to distinguish direct imports from calls via another function. Name-only guesses are direct hints. Use `GIT_IMPACT_NO_CACHE=1` for a read-only scan. Use `--staged` for the index or `--range A..B` for the tree at B. Run the full suite before shipping.
 4. **Symbol or line-range commit history**:
    ```bash
    git-impact history <file> --symbol <QualifiedId> --limit 5 --json
