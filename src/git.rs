@@ -55,6 +55,11 @@ fn run_git(repo: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+pub(crate) fn git_dir(repo: &Path) -> Result<PathBuf> {
+    let path = run_git(repo, &["rev-parse", "--absolute-git-dir"])?;
+    Ok(PathBuf::from(path.trim_end()))
+}
+
 pub fn repo_root(path: &Path) -> Result<PathBuf> {
     let out = run_git(path, &["rev-parse", "--show-toplevel"])?;
     Ok(PathBuf::from(out.trim()))
@@ -178,9 +183,7 @@ pub fn batch_read_blobs(repo: &Path, specs: &[String]) -> Result<HashMap<String,
         let mut lf = [0u8; 1];
         let _ = reader.read_exact(&mut lf);
 
-        if let Ok(s) = String::from_utf8(buf) {
-            result.insert(spec.clone(), s);
-        }
+        result.insert(spec.clone(), crate::source::decode(buf));
     }
 
     drop(stdin);
@@ -368,7 +371,7 @@ pub(crate) fn snapshot(repo: &Path, rev: Option<&str>) -> Result<Vec<(String, St
             Ok((
                 file.to_owned(),
                 data.remove(&spec)
-                    .with_context(|| format!("Missing or non-UTF8 source {file}"))?,
+                    .with_context(|| format!("Missing source {file}"))?,
             ))
         })
         .collect()

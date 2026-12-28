@@ -244,3 +244,118 @@ fn rust_integration_tests_follow_the_library_name_and_ignore_test_strings() {
     assert_eq!(r.candidate_tests, ["tests/login.rs"]);
     assert_eq!(r.impacted_files.len(), 2);
 }
+
+#[test]
+fn legacy_sources_work_in_every_snapshot_and_local_wrappers_are_distinct() {
+    let d = fixture(&[
+        (
+            "Lib/urllib/parse.py",
+            "def quote_plus(x): return x\ndef urlencode(x): return quote_plus(x)\n",
+        ),
+        (
+            "Lib/test/test_form.py",
+            "import urllib.parse\nurllib.parse.urlencode('a')\n",
+        ),
+        ("Lib/test/test_star.py", "from urllib.parse import *\n"),
+    ]);
+    let root = d.path();
+    fs::write(
+        root.join("Lib/test/test_direct.py"),
+        b"# -*- coding: latin-1 -*-\nimport urllib.parse\nurllib.parse.quote_plus('caf\xe9')\n",
+    )
+    .unwrap();
+    fs::write(root.join("fixture.py"), b"# \xff\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "legacy"]);
+    let query = ["Lib/urllib/parse.py#quote_plus".into()];
+    for (range, staged) in [(None, false), (None, true), (Some("HEAD..HEAD"), false)] {
+        let r = blast_radius(root, None, range, staged, &query, 1, true).unwrap();
+        assert_eq!(
+            r.candidate_tests,
+            [
+                "Lib/test/test_direct.py",
+                "Lib/test/test_form.py",
+                "Lib/test/test_star.py"
+            ]
+        );
+        assert_eq!(r.impacted_files[0].imported_symbols, ["quote_plus"]);
+        assert_eq!(r.impacted_files[1].imported_symbols, ["urlencode"]);
+    }
+    fs::write(root.join("Lib/urllib/parse.py"),b"# coding: latin1\ndef quote_plus(x): return 'caf\xe9'\ndef urlencode(x): return quote_plus(x)\n").unwrap();
+    let (_, changes) = git_impact::impact::compute_semantic_diff(root, None, None, false).unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].change, "modified");
+}
+
+#[test]
+fn cache_is_incremental_disposable_and_never_masks_changes() {
+    let d = fixture(&[
+        ("service.py", "def send(): pass\ndef wait(): pass\n"),
+        ("test_mail.py", "from service import send\nsend()\n"),
+        ("unrelated.py", "def other(): pass\n"),
+    ]);
+    let run = |disable: bool| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_git-impact"));
+        cmd.current_dir(d.path())
+            .args([
+                "blast-radius",
+                "--symbol",
+                "service.py#send",
+                "--resolved-only",
+                "--json",
+            ])
+            .env("GIT_IMPACT_CACHE_STATS", "1")
+            .env_remove("GIT_IMPACT_NO_CACHE");
+        if disable {
+            cmd.env("GIT_IMPACT_NO_CACHE", "1");
+        }
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{:?}", out.stderr);
+        (
+            serde_json::from_slice::<BlastRadiusReport>(&out.stdout)
+                .unwrap()
+                .candidate_tests,
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    };
+    let (hits, cold) = run(false);
+    assert_eq!(hits, ["test_mail.py"]);
+    assert!(cold.contains("hits=0 misses=3"), "{cold}");
+    assert!(run(false).1.contains("hits=3 misses=0"));
+    fs::write(
+        d.path().join("test_mail.py"),
+        "from service import wait\nwait()\n",
+    )
+    .unwrap();
+    let (hits, stats) = run(false);
+    assert!(hits.is_empty());
+    assert!(stats.contains("hits=2 misses=1"), "{stats}");
+    assert_eq!(run(true).0, hits);
+    let cache = d.path().join(".git/git-impact-v1");
+    for entry in fs::read_dir(&cache).unwrap() {
+        fs::write(entry.unwrap().path(), b"damaged").unwrap();
+    }
+    assert!(run(false).1.contains("misses=3"));
+    fs::remove_file(d.path().join("test_mail.py")).unwrap();
+    fs::write(d.path().join("test_new.py"), "from service import send\n").unwrap();
+    assert_eq!(run(false).0, ["test_new.py"]);
+    fs::remove_dir_all(&cache).unwrap();
+    fs::write(&cache, "blocked").unwrap();
+    assert_eq!(run(false).0, ["test_new.py"]);
+}
+
+#[test]
+fn new_module_shadows_cached_lib_import_without_reparsing_callers() {
+    let d = fixture(&[
+        ("Lib/mathx.py", "def square(n): return n*n\n"),
+        ("test_x.py", "from mathx import square\n"),
+    ]);
+    assert_eq!(
+        trace(&d, "Lib/mathx.py#square", 1).candidate_tests,
+        ["test_x.py"]
+    );
+    fs::write(d.path().join("mathx.py"), "def square(n): return 0\n").unwrap();
+    assert!(trace(&d, "Lib/mathx.py#square", 1)
+        .candidate_tests
+        .is_empty());
+}

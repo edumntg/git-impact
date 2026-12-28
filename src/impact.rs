@@ -5,7 +5,6 @@ use ignore::{WalkBuilder, WalkState};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -31,6 +30,9 @@ pub struct ImpactedFile {
     pub file: String,
     pub is_test: bool,
     pub referenced_symbols: Vec<String>,
+    /// Names that cross the first file boundary, including local wrappers.
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub imported_symbols: Vec<String>,
     pub match_lines: Vec<usize>,
     pub depth: usize,
     pub evidence: String,
@@ -105,7 +107,7 @@ pub fn compute_semantic_diff(
             } else if staged {
                 blob_map.get(&format!(":{}", cf.path)).cloned()
             } else {
-                fs::read_to_string(repo.join(&cf.path)).ok()
+                crate::read_source(repo.join(&cf.path)).ok()
             };
 
             let old_syms: BTreeMap<String, SymbolDef> = old_src
@@ -274,11 +276,11 @@ pub fn blast_radius(
                         .strip_prefix(repo)?
                         .to_string_lossy()
                         .replace('\\', "/");
-                    Ok((rel, fs::read_to_string(path)?))
+                    Ok((rel, crate::read_source(path)?))
                 })
                 .collect::<Result<Vec<_>>>()?
         };
-        crate::graph::trace(files, &changed_symbols, max_depth, resolved_only)?
+        crate::graph::trace(repo, files, &changed_symbols, max_depth, resolved_only)?
     };
 
     let candidate_tests: Vec<String> = impacted_files

@@ -5,7 +5,7 @@ use anyhow::{Context, Result};
 use std::collections::BTreeSet;
 use tree_sitter::Node;
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Unit {
     pub definitions: BTreeSet<String>,
     pub imports: Vec<Binding>,
@@ -14,12 +14,14 @@ pub(super) struct Unit {
     pub default: Option<String>,
     pub package: Option<String>,
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Binding {
     pub module: String,
     pub remote: String, // empty for namespace bindings
     pub local: String,
     pub line: usize,
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Reference {
     pub name: String,
     pub qualifier: String,

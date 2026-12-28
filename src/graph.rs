@@ -1,6 +1,7 @@
 //! Deterministic reverse dependency traversal. Imported bindings and local
 //! callers are separate edges. Only module crossings consume the depth budget.
 mod bindings;
+mod cache;
 use self::bindings::Unit;
 use crate::ast::Lang;
 use crate::impact::{ImpactedFile, SymbolChange};
@@ -50,6 +51,7 @@ fn module(file: &str, raw: &str, units: &Units, go_module: &str) -> Vec<String> 
             } else {
                 bases.push(stem.clone());
                 bases.push(format!("src/{stem}"));
+                bases.push(format!("Lib/{stem}"));
                 if let Some(p) = normalize(parent, &stem) {
                     bases.push(p);
                 }
@@ -262,6 +264,7 @@ impl Graph {
 #[derive(Default)]
 struct Hit {
     names: BTreeSet<String>,
+    bindings: BTreeSet<String>,
     lines: BTreeSet<usize>,
     best: Option<(bool, usize, Vec<String>)>,
 }
@@ -274,7 +277,25 @@ fn library_name(manifest: &str) -> Option<String> {
     Some(name("lib").or_else(|| name("package"))?.replace('-', "_"))
 }
 
+// Follow local callers before filtering one-hop Python consumers. For
+// example, a change to quote_plus also reaches users of urlencode.
+fn local_names(root: &Unit, symbol: &str) -> BTreeSet<String> {
+    let mut names = BTreeSet::from([symbol.to_owned()]);
+    loop {
+        let count = names.len();
+        for r in &root.refs {
+            if r.qualifier.is_empty() && !r.owner.is_empty() && names.contains(&r.name) {
+                names.insert(r.owner.clone());
+            }
+        }
+        if count == names.len() {
+            return names;
+        }
+    }
+}
+
 pub(crate) fn trace(
+    repo: &Path,
     files: Vec<(String, String)>,
     changes: &[SymbolChange],
     max_depth: usize,
@@ -294,12 +315,54 @@ pub(crate) fn trace(
         .iter()
         .find(|(p, _)| p == "Cargo.toml")
         .and_then(|(_, src)| library_name(src));
+    let cache = cache::Cache::new(repo);
+    // An explicit, one-hop Python import must mention the target module.
+    // Keep all paths for resolution precedence, including shadowing modules.
+    // For package initializers relative imports may omit the name entirely.
+    let direct = changes
+        .first()
+        .filter(|c| {
+            changes.len() == 1
+                && resolved_only
+                && max_depth == 1
+                && c.change == "queried"
+                && c.file.ends_with(".py")
+                && !c.file.ends_with("__init__.py")
+        })
+        .and_then(|c| Some((c.file.as_str(), Path::new(&c.file).file_stem()?.to_str()?)));
+    let root = direct
+        .and_then(|(file, _)| files.iter().find(|(p, _)| p == file))
+        .map(|(file, src)| cache.parse(file, src, Lang::Python))
+        .transpose()?;
+    let names = root
+        .as_ref()
+        .map(|unit| local_names(unit, &changes[0].name));
     let mut units: Units = files
         .into_par_iter()
         .filter(|(p, _)| p != "go.mod" && p != "Cargo.toml")
         .map(|(file, source)| {
             let lang = Lang::from_path(Path::new(&file)).context("Unsupported source")?;
-            let mut unit = bindings::parse(&file, &source, lang)?;
+            if let Some((target, stem)) = direct {
+                let candidate = match lang {
+                    Lang::Python => {
+                        source.contains("import")
+                            && source.contains(stem)
+                            && (names
+                                .as_ref()
+                                .is_some_and(|names| names.iter().any(|n| source.contains(n)))
+                                || source.split("import").skip(1).any(|s| {
+                                    s.trim_start_matches(|c: char| c.is_whitespace() || c == '\\')
+                                        .starts_with('*')
+                                }))
+                    }
+                    Lang::Go | Lang::Rust => false,
+                    _ => source.contains(".py"),
+                };
+                if file == target || !candidate {
+                    return Ok((file, Unit::default()));
+                }
+            }
+            let mut unit = cache.parse(&file, &source, lang)?;
             if lang == Lang::Rust {
                 if let Some(name) = &library {
                     for path in unit
@@ -319,6 +382,9 @@ pub(crate) fn trace(
             Ok((file, unit))
         })
         .collect::<Result<_>>()?;
+    if let (Some((file, _)), Some(unit)) = (direct, root) {
+        units.insert(file.to_owned(), unit);
+    }
     // Leave deleted modules in the resolver so surviving importers are visible.
     for change in changes {
         if change.file != "<query>" {
@@ -402,6 +468,9 @@ pub(crate) fn trace(
                 }
                 if depth > 0 && (!roots.contains(&next.0) || units[&next.0].test) {
                     let hit = hits.entry(next.0.clone()).or_default();
+                    if depth == 1 && cross && !guessed {
+                        hit.bindings.insert(key.1.clone());
+                    }
                     hit.names.insert(name.clone());
                     hit.lines.insert(line);
                     let rank = (guessed, depth, chain.clone());
@@ -431,6 +500,7 @@ pub(crate) fn trace(
                 via,
                 evidence: if guessed { "reference" } else { "import" }.into(),
                 referenced_symbols: hit.names.into_iter().collect(),
+                imported_symbols: hit.bindings.into_iter().collect(),
                 match_lines: hit.lines.into_iter().take(10).collect(),
             }
         })

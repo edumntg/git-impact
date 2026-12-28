@@ -4,7 +4,6 @@ use git_impact::ast::{extract_flat_symbols, find_symbol, Lang};
 use git_impact::git::{repo_root, repo_status_summary, symbol_blame, symbol_history};
 use git_impact::impact::{blast_radius, compute_semantic_diff};
 use serde::Serialize;
-use std::fs;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
@@ -149,7 +148,7 @@ fn resolve_target_span(
     };
     let lang = Lang::from_path(&abs)
         .with_context(|| format!("Unsupported language for '{}'", abs.display()))?;
-    let src = fs::read_to_string(&abs)
+    let src = git_impact::read_source(&abs)
         .with_context(|| format!("Failed to read '{}'", abs.display()))?;
     let syms = extract_flat_symbols(lang, &src)?;
     let sym = find_symbol(&syms, sym_query)?;
@@ -238,6 +237,10 @@ fn run() -> Result<()> {
                 writeln!(out, "impacted_files: {}", report.impacted_files.len())?;
                 for f in &report.impacted_files {
                     let tag = if f.is_test { "[TEST]" } else { "[SRC] " };
+                    if f.depth == 1 && !f.imported_symbols.is_empty() {
+                        writeln!(out, "  {tag} {} uses {}", f.file, f.imported_symbols.join(", "))?;
+                        continue;
+                    }
                     writeln!(
                         out,
                         "  {} {} {:?} [{} depth={}] {}",
