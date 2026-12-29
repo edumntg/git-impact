@@ -4,7 +4,10 @@ mod bindings;
 mod cache;
 mod receiver;
 mod suggestions;
-use self::bindings::Unit;
+use self::bindings::{
+    commonjs::{REQUIRE, VALUE},
+    Unit,
+};
 use crate::ast::Lang;
 use crate::impact::{ImpactedFile, SymbolChange, TestSuggestion};
 use anyhow::{Context, Result};
@@ -173,7 +176,14 @@ impl Graph {
         let mut bound = unit.definitions.clone();
         for b in &unit.imports {
             let mut sources = module(file, &b.module, units, go_module);
-            let mut namespace = b.remote.is_empty();
+            let mut namespace = b.remote.is_empty() || b.remote == REQUIRE;
+            if b.remote == REQUIRE && unit.value_reads.contains(&b.local) {
+                // Passing the entire export to another function (e.g. ESLint RuleTester)
+                // is distinct from reading a single property off a namespace.
+                for source in &sources {
+                    self.connect(source, VALUE, file, &b.local, b.line);
+                }
+            }
             if file.ends_with(".py") && !namespace && b.remote != "*" {
                 let sub = if b.module.ends_with('.') {
                     format!("{}{}", b.module, b.remote)
@@ -278,7 +288,7 @@ impl Graph {
                     .filter(|b| !b.remote.is_empty() && b.local == receiver)
                 {
                     for source in module(file, &binding.module, units, go_module) {
-                        let class = if binding.remote == "default" {
+                        let class = if binding.remote == "default" || binding.remote == REQUIRE {
                             units[&source].default.as_deref().unwrap_or("default")
                         } else {
                             &binding.remote
@@ -562,7 +572,11 @@ pub(crate) fn trace(
                 if depth > 0 && (!roots.contains(&next.0) || units[&next.0].test) {
                     let hit = hits.entry(next.0.clone()).or_default();
                     if depth == 1 && cross && !guessed {
-                        hit.bindings.insert(key.1.clone());
+                        hit.bindings.insert(if key.1 == VALUE {
+                            "module.exports".into()
+                        } else {
+                            key.1.clone()
+                        });
                     }
                     hit.names.insert(name.clone());
                     hit.lines.insert(line);

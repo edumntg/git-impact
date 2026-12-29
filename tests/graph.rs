@@ -525,3 +525,136 @@ fn suggestions_use_matching_language_and_never_claim_a_dependency() {
     assert_eq!(r.suggested_tests.len(), 1);
     assert_eq!(r.suggested_tests[0].file, "tests/transform.test.ts");
 }
+
+#[test]
+fn commonjs_rule_factory_reaches_rule_tester_but_not_unrelated_members() {
+    let d = fixture(&[
+        (
+            "computed.test.js",
+            "require('./lib/rules/check')[key](ctx);",
+        ),
+        (
+            "lib/rules/check.js",
+            r#"module.exports = {
+            create(context) {
+                function used(n) { return n.ok; }
+                return { Identifier(n) { if (used(n)) context.report(n); } };
+            },
+            meta: {}
+        };"#,
+        ),
+        (
+            "tests/check.js",
+            "const rule = require('../lib/rules/check'); tester.run('check', rule);",
+        ),
+        (
+            "other.test.js",
+            "const rule = require('./lib/rules/check'); log(rule.meta);",
+        ),
+        (
+            "unused.test.js",
+            "const rule = require('./lib/rules/check');",
+        ),
+        (
+            "dynamic.test.js",
+            "const rule = require('./lib/rules/' + id); tester.run(id,rule);",
+        ),
+        (
+            "call.unittest.js",
+            "require('./lib/rules/check').create(ctx);",
+        ),
+        (
+            "wrong.test.js",
+            "const rule = require('other'); rule.create(ctx);",
+        ),
+    ]);
+    for name in ["used", "create"] {
+        let r = trace(&d, &format!("lib/rules/check.js#{name}"), 1);
+        assert_eq!(r.candidate_tests, ["call.unittest.js", "tests/check.js"]);
+        assert!(r
+            .impacted_files
+            .iter()
+            .all(|f| f.evidence == "import" && f.depth == 1));
+    }
+}
+
+#[test]
+fn commonjs_barrel_and_aliases_keep_depth_and_terminate_cycles() {
+    let d = fixture(&[
+        (
+            "a.js",
+            "function work() {} function unrelated() {} module.exports = { run: work, unrelated };",
+        ),
+        ("b.cjs", "module.exports = require('./a');"),
+        ("c.js", "exports.forward = require('./b.cjs').run;"),
+        (
+            "d.js",
+            "const go = require('./c').forward; module.exports.go = go;",
+        ),
+        (
+            "test/use.unittest.js",
+            "const {go} = require('../d'); go();",
+        ),
+        (
+            "other.test.js",
+            "const other = require('./b.cjs').unrelated; other();",
+        ),
+        (
+            "cycle.js",
+            "module.exports = require('./b.cjs'); module.exports.loop = require('./cycle');",
+        ),
+    ]);
+    let r = trace(&d, "a.js#work", 5);
+    assert_eq!(r.candidate_tests, ["test/use.unittest.js"]);
+    let hit = r.impacted_files.iter().find(|f| f.is_test).unwrap();
+    assert_eq!(
+        hit.via,
+        ["a.js", "b.cjs", "c.js", "d.js", "test/use.unittest.js"]
+    );
+    assert!(trace(&d, "a.js#work", 3).candidate_tests.is_empty());
+}
+
+#[test]
+fn commonjs_callable_and_class_aliases_follow_actual_usage() {
+    let d = fixture(&[
+        (
+            "a.js",
+            "class Worker { run(){} stop(){} } module.exports = Worker;",
+        ),
+        ("call.js", "module.exports = function execute() {};"),
+        (
+            "yes.test.js",
+            "const W=require('./a'); const instance = new W(); instance.run();",
+        ),
+        (
+            "no.test.js",
+            "const W=require('./a'); const instance = new W(); instance.stop();",
+        ),
+        ("call.test.js", "require('./call')();"),
+        ("dynamic.test.js", "const x = require(path); x.run()"),
+    ]);
+    assert_eq!(
+        trace(&d, "a.js#Worker.run", 1).candidate_tests,
+        ["yes.test.js"]
+    );
+    assert_eq!(
+        trace(&d, "call.js#execute", 1).candidate_tests,
+        ["call.test.js"]
+    );
+}
+
+#[test]
+fn commonjs_local_reexport_preserves_the_whole_value() {
+    let d = fixture(&[
+        ("rule.js", "module.exports = { create(){} };"),
+        (
+            "forward.js",
+            "const rule = require('./rule'); module.exports = rule;",
+        ),
+        ("forward.test.js", "const r=require('./forward'); run(r);"),
+    ]);
+    assert_eq!(
+        trace(&d, "rule.js#create", 2).candidate_tests,
+        ["forward.test.js"]
+    );
+}

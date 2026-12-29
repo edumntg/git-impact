@@ -7,7 +7,7 @@ description: Semantic Git status, AST symbol diff, proactive/diff blast-radius a
 
 Reason about Git state, symbol changes, and downstream blast radius in milliseconds.
 
-Use candidate tests for prioritization. Always run the full suite before relying on coverage.
+For CommonJS, query the defining file and local name. Inspect whole-module consumers separately from property reads. Treat dynamically selected exports as uncertain. Use candidate tests for prioritization. Always run the full suite before relying on coverage.
 
 ## Commands
 

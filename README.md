@@ -29,6 +29,19 @@ By default, `blast-radius` compares HEAD to the working tree including staged ed
 
 The graph follows local callers and up to three file crossings by default. It handles Python packages and relative imports, relative JS/TS imports, re-exports and static CommonJS bindings, Rust module paths and grouped imports, and Go package references within a root module. Aliases can carry a change through multiple callers. Cycles terminate.
 
+### JavaScript and CommonJS
+
+A relative literal `require` can carry a whole export, a property or a destructured alias. The graph follows `exports.name`, `module.exports`, object methods and direct re-exports. For example, in ESLint a helper called by a returned visitor can reach the test that passes the entire rule to `RuleTester`.
+
+```sh
+# In the ESLint checkout for issue 21677
+git-impact blast-radius --symbol 'lib/rules/no-unused-private-class-members.js#isWriteOnlyAssignment' --max-depth 2 --resolved-only
+```
+
+The two ESLint tests in the [JavaScript benchmark](bench/js/README.md) now have import paths. Earlier versions returned them as suggestions. Computed keys, dynamic paths, reassigned exports and shadowed bindings remain uncertain. Files ending in `.unittest.js` also count as tests.
+
+### Reading the results
+
 Each hit includes `depth`, an example file path in `via` and the strongest `evidence`. For example, a two-hop change may reach `tests/test_api.py` via `pkg/billing.py → pkg/service.py → tests/test_api.py`. Use `--resolved-only` to keep import and package paths and exclude direct name-only guesses. Guesses never propagate.
 
 For direct hits, `imported_symbols` shows which names actually crossed the file boundary. A change to CPython’s `quote_plus` can also affect consumers of its local caller `urlencode`. The text report distinguishes the two. Python lookup includes the root, `src/` and `Lib/`. One-hop, path-scoped Python queries in resolved mode prefilter likely importers while retaining module paths for shadowing and local callers.

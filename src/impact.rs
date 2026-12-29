@@ -359,6 +359,7 @@ pub(crate) fn is_test_file(rel_path: &str) -> bool {
         || p.contains("_test.")
         || p.contains(".test.")
         || p.contains(".spec.")
+        || p.contains(".unittest.")
         || p.starts_with("test_")
         || p.contains("/test_")
         || p.contains("/__tests__/")

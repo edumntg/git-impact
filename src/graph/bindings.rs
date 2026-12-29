@@ -1,5 +1,7 @@
 //! Parse bindings separately from ordinary identifiers so a local alias can
 //! carry an upstream symbol through a consumer or an explicit re-export.
+#[path = "commonjs.rs"]
+pub(super) mod commonjs;
 use crate::ast::Lang;
 use anyhow::{Context, Result};
 use std::collections::BTreeSet;
@@ -7,6 +9,8 @@ use tree_sitter::Node;
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Unit {
+    // Required on disk to invalidate pre-CommonJS cache entries, even for empty units.
+    pub value_reads: BTreeSet<String>,
     pub definitions: BTreeSet<String>,
     // Required on disk, so older units without qualified owners are cache misses.
     pub methods: BTreeSet<String>,
@@ -110,42 +114,6 @@ impl Unit {
         }
     }
 
-    fn commonjs(&mut self, n: Node, src: &str) -> Option<()> {
-        let value = n.child_by_field_name("value")?;
-        if value.kind() != "call_expression" || field(value, "function", src) != "require" {
-            return None;
-        }
-        let args = value.child_by_field_name("arguments")?;
-        let arg = args.named_child(0)?;
-        if args.named_child_count() != 1 || arg.kind() != "string" {
-            return None;
-        }
-        let module = unquote(text(arg, src));
-        let name = n.child_by_field_name("name")?;
-        match name.kind() {
-            "identifier" => self.bind(module, "", text(name, src), name),
-            "object_pattern" => {
-                let mut cursor = name.walk();
-                for item in name.named_children(&mut cursor) {
-                    match item.kind() {
-                        "shorthand_property_identifier_pattern" => {
-                            self.bind(module, text(item, src), "", item)
-                        }
-                        "pair_pattern" => self.bind(
-                            module,
-                            field(item, "key", src),
-                            field(item, "value", src),
-                            item,
-                        ),
-                        _ => {}
-                    }
-                }
-            }
-            _ => return None,
-        }
-        Some(())
-    }
-
     fn rust(&mut self, n: Node, src: &str, prefix: &str) {
         match n.kind() {
             "scoped_use_list" => {
@@ -177,6 +145,28 @@ impl Unit {
     fn visit(&mut self, n: Node, kind: Option<&str>, lang: Lang, src: &str, owner: &str) {
         let mut scope = owner;
         let qualified;
+        if matches!(lang, Lang::JavaScript | Lang::TypeScript | Lang::Tsx) {
+            match n.kind() {
+                "variable_declarator" if self.commonjs(n, src).is_some() => return,
+                "assignment_expression" if self.export_assignment(n, src).is_some() => return,
+                "member_expression" | "call_expression"
+                    if self.inline_require(n, src, owner).is_some() =>
+                {
+                    return
+                }
+                // A caller receives all methods of an object literal returned by a factory.
+                "method_definition"
+                    if !owner.is_empty()
+                        && n.parent().is_some_and(|p| {
+                            p.kind() == "object"
+                                && p.parent().is_some_and(|g| g.kind() == "return_statement")
+                        }) =>
+                {
+                    self.bind("", field(n, "name", src), owner, n);
+                }
+                _ => {}
+            }
+        }
         self.test |= match (lang, n.kind()) {
             (Lang::Rust, "attribute_item") => {
                 text(n, src) == "#[test]" || text(n, src).ends_with("::test]")
@@ -234,7 +224,6 @@ impl Unit {
                 self.package = n.named_child(0).map(|x| text(x, src).to_owned());
                 return;
             }
-            "variable_declarator" if self.commonjs(n, src).is_some() => return,
             "function_item"
             | "function_definition"
             | "function_declaration"
@@ -302,6 +291,13 @@ impl Unit {
                 if declaration {
                     return;
                 }
+                if n.kind() == "identifier"
+                    && matches!(lang, Lang::JavaScript | Lang::TypeScript | Lang::Tsx)
+                    && !(kind == Some("object")
+                        && matches!(parent.kind(), "member_expression" | "subscript_expression"))
+                {
+                    self.value_reads.insert(text(n, src).into());
+                }
                 let qualifier = match (parent.kind(), kind) {
                     ("member_expression", Some("property")) | ("attribute", Some("attribute")) => {
                         field(parent, "object", src)
@@ -357,5 +353,12 @@ pub(super) fn parse(file: &str, source: &str, lang: Lang) -> Result<Unit> {
         ..Unit::default()
     };
     unit.visit(tree.root_node(), None, lang, source, "");
+    // Retain only the whole-value reads that affect require bindings.
+    let mut reads = std::mem::take(&mut unit.value_reads);
+    for b in &unit.imports {
+        if b.remote == commonjs::REQUIRE && reads.remove(&b.local) {
+            unit.value_reads.insert(b.local.clone());
+        }
+    }
     Ok(unit)
 }
