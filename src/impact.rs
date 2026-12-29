@@ -351,7 +351,8 @@ fn collect_repo_source_files(repo: &Path) -> Vec<PathBuf> {
 
 pub(crate) fn is_test_file(rel_path: &str) -> bool {
     let p = rel_path.to_ascii_lowercase();
-    p.starts_with("testing/")
+    matches!(std::path::Path::new(&p).file_name().and_then(|s|s.to_str()),Some("test.ts"|"test.tsx"|"test.js"|"test.jsx"|"test.mjs"|"test.cjs"))
+        || p.starts_with("testing/")
         || p.contains("/testing/")
         || p.starts_with("tests/")
         || p.contains("/tests/")

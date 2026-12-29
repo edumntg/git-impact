@@ -46,16 +46,20 @@ Candidate tests are a starting point. A static import can be unused. Shadowing, 
 
 **Verification** · [Graph and snapshot tests](tests/graph.rs) · [Regression cases](tests/reliability.rs) · [CI runs](https://github.com/edumntg/git-impact/actions/workflows/test.yml)
 
-### Following a Python method
+### Following a method
 
 ```bash
 git-impact blast-radius --symbol 'src/service.py#Worker._validate' --max-depth 1 --resolved-only
 git-impact blast-radius --symbol 'src/service.py#Worker._validate' --max-depth 3 --json
+git-impact blast-radius --symbol 'render/reader.go#Reader.Render' --resolved-only
+git-impact blast-radius --symbol 'src/client.ts#Client.send' --resolved-only
 ```
 
 Qualified queries keep same-named methods on different classes separate. The graph follows local `self` and `cls` calls, imported class aliases and direct calls such as `Worker().run()`. Each file crossing consumes one level. Dynamic receiver types can still hide callers.
 
-When no test is reached, a Python query also searches test paths and whole identifiers for module, symbol and caller clues in the selected snapshot. At most five ranked paths appear under `[SUGGESTED]` or `suggested_tests` with reasons. These hints never enter `impacted_files` or `candidate_tests`. Inspect a hint before choosing a test. An empty graph does not prove a change is safe.
+The parser can follow a nearby assignment such as `w = Worker()` in Python, `const w = new Worker()` in JS/TS or `w := &Worker{}` in Go. It looks back up to 64 statements in the same block, stopping at an intervening mention of that variable. Go method receivers, JS/TS `this` calls, relative imports with aliases and colocated files like `src/client/test.ts` also contribute edges. This is syntax-based analysis. Inheritance, factories, shadowing and control flow can cause missed or extra matches.
+
+When no test is reached, a single-language query also searches test paths and whole identifiers for module, symbol and caller clues in the selected snapshot. JS and TS share one search group. At most five ranked paths appear under `[SUGGESTED]` or `suggested_tests` with reasons. These hints never enter `impacted_files` or `candidate_tests`. Inspect a hint before choosing a test. An empty graph does not prove a change is safe.
 
 [Graph regressions](tests/graph.rs) · [CI](https://github.com/edumntg/git-impact/actions/workflows/test.yml)
 

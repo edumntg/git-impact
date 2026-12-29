@@ -1,6 +1,7 @@
 //! Lower-confidence fallback. Keep inferred tests separate from proven edges,
 //! including when callers request --resolved-only or a strict depth limit.
 use super::{local_names, SymbolChange, TestSuggestion, Units};
+use crate::ast::Lang;
 use std::{collections::BTreeSet, path::Path};
 
 fn tokens(s: &str) -> BTreeSet<String> {
@@ -17,6 +18,8 @@ fn tokens(s: &str) -> BTreeSet<String> {
                         | "self"
                         | "init"
                         | "main"
+                        | "index"
+                        | "spec"
                         | "src"
                         | "class"
                         | "utils"
@@ -33,6 +36,13 @@ fn tokens(s: &str) -> BTreeSet<String> {
     tokens
 }
 
+fn family(file: &str) -> Option<Lang> {
+    match Lang::from_path(Path::new(file))? {
+        Lang::Tsx | Lang::TypeScript => Some(Lang::JavaScript),
+        x => Some(x),
+    }
+}
+
 pub(super) fn expand(
     files: &[(String, String)],
     changes: &[SymbolChange],
@@ -42,7 +52,14 @@ pub(super) fn expand(
     let mut words = BTreeSet::new();
     let mut stems = BTreeSet::new();
     let mut symbols = BTreeSet::new();
-    for c in changes.iter().filter(|c| c.file.ends_with(".py")).take(24) {
+    let Some(language) = changes.first().and_then(|c| family(&c.file)) else {
+        return vec![];
+    };
+    // Do not mix clues from different languages on a multi-file diff.
+    if changes.iter().any(|c| family(&c.file) != Some(language)) {
+        return vec![];
+    }
+    for c in changes.iter().take(24) {
         let id = c.id.replace("::", ".");
         words.extend(tokens(&id));
         if let Some(stem) = Path::new(&c.file).file_stem().and_then(|s| s.to_str()) {
@@ -67,7 +84,7 @@ pub(super) fn expand(
     }
     let mut selected = Vec::new();
     for (file, src) in files {
-        if !file.ends_with(".py")
+        if family(file) != Some(language)
             || !(crate::impact::is_test_file(file) || units.get(file).is_some_and(|u| u.test))
             || changes.iter().any(|s| s.file == *file)
         {
@@ -77,6 +94,8 @@ pub(super) fn expand(
         let stem = stem
             .trim_start_matches("test_")
             .trim_end_matches("_test")
+            .trim_end_matches(".test")
+            .trim_end_matches(".spec")
             .to_lowercase();
         let mut score = 0;
         let mut reasons = Vec::new();

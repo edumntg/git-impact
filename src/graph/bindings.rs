@@ -27,6 +27,8 @@ pub(super) struct Binding {
 pub(super) struct Reference {
     pub name: String,
     pub qualifier: String,
+    // Required on disk so units cached before receiver tracking become misses.
+    pub constructed: String,
     pub owner: String,
     pub line: usize,
 }
@@ -255,13 +257,26 @@ impl Unit {
                     if parent.is_some_and(|p| p.kind() == "decorated_definition") {
                         parent = parent.and_then(|p| p.parent());
                     }
-                    if lang == Lang::Python
-                        && n.kind() == "function_definition"
-                        && parent
-                            .and_then(|p| p.parent())
-                            .is_some_and(|p| p.kind() == "class_definition")
-                    {
-                        qualified = format!("{owner}.{name}");
+                    let class = match n.kind() {
+                        "function_definition"
+                            if lang == Lang::Python
+                                && parent
+                                    .and_then(|p| p.parent())
+                                    .is_some_and(|p| p.kind() == "class_definition") =>
+                        {
+                            Some(owner)
+                        }
+                        "method_definition" if parent.is_some_and(|p| p.kind() == "class_body") => {
+                            Some(owner)
+                        }
+                        "method_declaration" if lang == Lang::Go => n
+                            .child_by_field_name("receiver")
+                            .and_then(|p| p.named_child(0))
+                            .map(|v| field(v, "type", src).trim_start_matches('*')),
+                        _ => None,
+                    };
+                    if let Some(class) = class.filter(|c| !c.is_empty()) {
+                        qualified = format!("{class}.{name}");
                         self.methods.insert(qualified.clone());
                         scope = &qualified;
                     } else {
@@ -297,7 +312,18 @@ impl Unit {
                     }
                     _ => "",
                 };
+                let constructed = if qualifier.is_empty() {
+                    None
+                } else {
+                    let obj = match parent.kind() {
+                        "selector_expression" => parent.child_by_field_name("operand"),
+                        "attribute" | "member_expression" => parent.child_by_field_name("object"),
+                        _ => None,
+                    };
+                    obj.and_then(|obj| super::receiver::resolve(obj, lang, src))
+                };
                 self.refs.push(Reference {
+                    constructed: constructed.unwrap_or_default().into(),
                     name: text(n, src).to_owned(),
                     qualifier: qualifier.into(),
                     owner: owner.into(),
