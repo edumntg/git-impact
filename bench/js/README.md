@@ -52,6 +52,41 @@ For the optional-use study, group A has ordinary tools. B and C have identical i
 
 Only C sets `GIT_IMPACT_COMPACT=1`. Agents can ignore the CLI. The repository skill is not loaded. Agent results count all assigned sessions including skips, with tool use reported separately. The historical study below required a lookup and used different builds.
 
+### Optional-use results
+
+None of the 24 repair attempts with access used git-impact. Differences between groups cannot be attributed to the compact renderer. Agents also skipped it in all six test-selection exercises with access. [Per-session measurements](optional-sessions.csv) include skipped lookups and patches that failed verification. Commands in 36/36 repair sessions included `rg`. The `rg_blocks` column counts command blocks containing that command, including combined shell commands.
+
+| Arm | Passed | Used CLI | Seconds | Tokens | Cached input | Est. USD | Calls |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A · Control | 4/12 | — | 277.11 | 1,707,155 | 1,573,100 | 0.03324 | 87 |
+| B · Previous, optional | 4/12 | 0 | 265.15 | 1,680,134 | 1,539,518 | 0.03329 | 84 |
+| C · Compact, optional | 5/12 | 0 | 286.46 | 1,649,283 | 1,503,861 | 0.03341 | 81 |
+
+| Historical repair | A | B | C |
+|---|---:|---:|---:|
+| [axios #11338](https://github.com/axios/axios/issues/11338) | 0/2 | 0/2 | 0/2 |
+| [eslint #21677](https://github.com/eslint/eslint/issues/21677) | 2/2 | 2/2 | 2/2 |
+| [axios #11145](https://github.com/axios/axios/issues/11145) | 0/2 | 0/2 | 0/2 |
+| [eslint #21733](https://github.com/eslint/eslint/issues/21733) | 2/2 | 2/2 | 2/2 |
+| [webpack #24500](https://github.com/webpack/webpack/issues/24500) | 0/2 | 0/2 | 0/2 |
+| [webpack #24593](https://github.com/webpack/webpack/issues/24593) | 0/2 | 0/2 | 1/2 |
+
+All three groups passed the ESLint cases and failed the Axios cases. The only additional pass in C came from a single webpack #24593 attempt that skipped git-impact.
+
+Each arm had two attempts per issue. We used Codex CLI 0.179.0 with GPT-6 Luna, medium reasoning effort and four minutes per attempt. The same six bases and regression checks as the earlier study were used. The first eight runs used A or B while the CLI was being built. A second pass reversed the assignment matrix. The runs were serial. Machine load, caching, service latency and ordering can affect the measurements.
+
+### Separate read-only exercise
+
+After seeing early skips, we ran three additional exercises per arm. Agents had to identify the consumer and test for Axios error serialization, three ESLint rules and their tests for a line-position helper, and the webpack printer consumer and contract test. We checked these paths against the source files independently of git-impact. These exercises measure test selection only. They are excluded from the repair results.
+
+| Arm | Passed | Used CLI | Seconds | Tokens | Cached input | Est. USD | Calls |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| A · Control | 3/3 | — | 25.78 | 114,163 | 96,600 | 0.00291 | 5 |
+| B · Previous, optional | 3/3 | 0 | 19.05 | 86,841 | 65,603 | 0.00292 | 3 |
+| C · Compact, optional | 3/3 | 0 | 17.08 | 85,934 | 65,603 | 0.00282 | 3 |
+
+Times and counts are totals. Time covers each agent turn and its own checks, excluding setup and independent grading. Calls are completed agent tool calls, which may group shell commands. A use requires recorded git-impact output. Tokens sum input (including cache) and output. [Standard short-context API rates](https://developers.openai.com/api/docs/pricing/) of $0.10 per million fresh input tokens, $0.01 cached and $0.50 output give a cost estimate. Actual billing is unknown. With six historical issues and three exploratory exercises, avoid inferring a general speedup from these results.
+
 ## Can an agent fix the issue? (Earlier study)
 
 Each session gets a clean, single-snapshot copy, the initial issue text, preinstalled dependencies and a four-minute budget. No project history, network, reference fixes or new tests are provided. Only existing production JavaScript files under `lib/` may change. Project-specific agent instructions are excluded from the webpack snapshots. Agents may run local tests and in-memory reproductions.

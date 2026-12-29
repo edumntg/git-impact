@@ -43,6 +43,8 @@ Set `GIT_IMPACT_COMPACT=1` in an agent's environment to shorten text output from
 
 On [six pinned JavaScript queries](bench/js/README.md#context-and-optional-use), compact text used 369 output tokens versus 1,393 for full text. Tests-only used 212. All four existing target tests stayed visible. Those counts cover CLI output only.
 
+[Optional-use benchmark](bench/js/README.md#optional-use-results) · None of the 24 repair attempts with access used git-impact. Differences between groups cannot be attributed to the compact renderer. Agents also skipped it in all six test-selection exercises with access.
+
 ## Current behavior
 
 By default, `blast-radius` compares HEAD to the working tree including staged edits. `--staged` builds the graph from the index. `--range A..B` reads B, and `A...B` compares B with the merge base. A proactive `--symbol path#name` limits the starting definition to one repository-relative file.
