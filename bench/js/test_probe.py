@@ -1,9 +1,18 @@
 import unittest
 
 from probe import CASES, score
+from context_probe import measure
 
 
 class Scoring(unittest.TestCase):
+    def test_text_probe_counts_only_exact_resolved_test_paths(self):
+        case = {"issue": "1", "symbol": "m.js#x", "targets": ["a.js", "b.js"]}
+        text = b"  [TEST] a.js +2\n[TEST?] b.js\n[SUGGESTED] b.js\n[TEST] b.js.bak\n"
+        row = measure(case, {"compact": text})
+        self.assertEqual(row["compact_matched"], 1)
+        self.assertEqual(row["compact_bytes"], len(text))
+        self.assertNotIn("compact_tokens", row)
+
     def test_hints_do_not_count_as_graph_matches(self):
         row = score({"issue": "1", "symbol": "m.js#x", "targets": ["a", "b"]}, {
             "candidate_tests": ["a", "a", "other"],

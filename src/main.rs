@@ -1,3 +1,4 @@
+mod compact;
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use git_impact::ast::{extract_flat_symbols, find_symbol, Lang};
@@ -59,6 +60,8 @@ enum Commands {
         /// Exclude ambiguous name-only references
         #[arg(long)]
         resolved_only: bool,
+        #[command(flatten)]
+        view: compact::View,
     },
     /// Compact commit history for a specific symbol or 1-indexed line range
     History {
@@ -216,6 +219,7 @@ fn run() -> Result<()> {
             symbols,
             max_depth,
             resolved_only,
+            view,
         } => {
             let report = blast_radius(
                 &root,
@@ -226,7 +230,9 @@ fn run() -> Result<()> {
                 max_depth,
                 resolved_only,
             )?;
-            if json {
+            if view.enabled(json) {
+                view.write(&report, json, &mut out)?;
+            } else if json {
                 serde_json::to_writer(&mut out, &report)?;
                 writeln!(out)?;
             } else {
