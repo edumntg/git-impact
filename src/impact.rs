@@ -46,6 +46,15 @@ pub struct BlastRadiusReport {
     pub changed_symbols: Vec<SymbolChange>,
     pub impacted_files: Vec<ImpactedFile>,
     pub candidate_tests: Vec<String>,
+    /// Secondary search only. These paths never become dependency edges.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggested_tests: Vec<TestSuggestion>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TestSuggestion {
+    pub file: String,
+    pub reasons: Vec<String>,
 }
 
 pub fn compute_semantic_diff(
@@ -260,8 +269,8 @@ pub fn blast_radius(
         (0, syms)
     };
 
-    let impacted_files = if changed_symbols.is_empty() {
-        Vec::new()
+    let (impacted_files, suggested_tests) = if changed_symbols.is_empty() {
+        (Vec::new(), Vec::new())
     } else {
         let files = if staged || range.is_some() {
             let rev = range
@@ -295,6 +304,7 @@ pub fn blast_radius(
         changed_symbols,
         impacted_files,
         candidate_tests,
+        suggested_tests,
     })
 }
 
@@ -341,7 +351,9 @@ fn collect_repo_source_files(repo: &Path) -> Vec<PathBuf> {
 
 pub(crate) fn is_test_file(rel_path: &str) -> bool {
     let p = rel_path.to_ascii_lowercase();
-    p.starts_with("tests/")
+    p.starts_with("testing/")
+        || p.contains("/testing/")
+        || p.starts_with("tests/")
         || p.contains("/tests/")
         || p.contains("_test.")
         || p.contains(".test.")

@@ -8,6 +8,8 @@ use tree_sitter::Node;
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Unit {
     pub definitions: BTreeSet<String>,
+    // Required on disk, so older units without qualified owners are cache misses.
+    pub methods: BTreeSet<String>,
     pub imports: Vec<Binding>,
     pub refs: Vec<Reference>,
     pub test: bool,
@@ -172,11 +174,20 @@ impl Unit {
 
     fn visit(&mut self, n: Node, kind: Option<&str>, lang: Lang, src: &str, owner: &str) {
         let mut scope = owner;
+        let qualified;
         self.test |= match (lang, n.kind()) {
             (Lang::Rust, "attribute_item") => {
                 text(n, src) == "#[test]" || text(n, src).ends_with("::test]")
             }
-            (Lang::Python, "function_definition") => field(n, "name", src).starts_with("test_"),
+            (Lang::Python, "function_definition") => {
+                let parent = n.parent().and_then(|p| p.parent());
+                field(n, "name", src).starts_with("test_")
+                    && (owner.is_empty()
+                        || parent.is_some_and(|p| {
+                            p.kind() == "class_definition"
+                                && field(p, "name", src).starts_with("Test")
+                        }))
+            }
             (Lang::Go, "function_declaration") => field(n, "name", src).starts_with("Test"),
             _ => false,
         };
@@ -240,7 +251,22 @@ impl Unit {
                 // A local variable initializer still contributes to its enclosing caller.
                 if !name.is_empty() && (n.kind() != "variable_declarator" || owner.is_empty()) {
                     self.definitions.insert(name.to_owned());
-                    scope = name;
+                    let mut parent = n.parent();
+                    if parent.is_some_and(|p| p.kind() == "decorated_definition") {
+                        parent = parent.and_then(|p| p.parent());
+                    }
+                    if lang == Lang::Python
+                        && n.kind() == "function_definition"
+                        && parent
+                            .and_then(|p| p.parent())
+                            .is_some_and(|p| p.kind() == "class_definition")
+                    {
+                        qualified = format!("{owner}.{name}");
+                        self.methods.insert(qualified.clone());
+                        scope = &qualified;
+                    } else {
+                        scope = name;
+                    }
                 }
             }
             "identifier"

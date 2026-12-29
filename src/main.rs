@@ -235,6 +235,14 @@ fn run() -> Result<()> {
                     writeln!(out, "  [{}] {}::{}", s.change, s.file, s.id)?;
                 }
                 writeln!(out, "impacted_files: {}", report.impacted_files.len())?;
+                for hint in &report.suggested_tests {
+                    writeln!(
+                        out,
+                        "  [SUGGESTED] {} ({})",
+                        hint.file,
+                        hint.reasons.join(", ")
+                    )?;
+                }
                 for f in &report.impacted_files {
                     let tag = if f.is_test { "[TEST]" } else { "[SRC] " };
                     if f.depth == 1 && !f.imported_symbols.is_empty() {
