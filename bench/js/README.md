@@ -1,6 +1,6 @@
 # JavaScript issue benchmark
 
-The [six cases](cases.json) pin the public issue number, base, upstream fix, query and any test files changed by the fix that already existed at the base. The two experiments answer different questions.
+The [six cases](cases.json) pin the public issue number, base, upstream fix, query and any test files changed by the fix that already existed at the base. Fixed queries measure retrieval and output size. Independent agents measure task outcomes.
 
 ## Can the graph find a relevant existing test?
 
@@ -25,7 +25,34 @@ Each query uses `--max-depth 2 --resolved-only` with the parser cache disabled. 
 
 Counting only paths in `candidate_tests`, the relevant file appeared in 2/4 baseline and 4/4 current queries. Both missing files were already suggested by the baseline. The extra webpack candidates are leads. These counts cannot establish precision, runtime coverage or whether the query was easy to choose.
 
-## Can an agent fix the issue?
+## Context and optional use
+
+The six pinned two-hop queries produced the following totals. The standard text view matched the [pre-change binary](https://github.com/edumntg/git-impact/commit/d757e6f36be4a3302079726243603e0f3a93ef61) byte for byte. All four pre-existing target tests remained visible. The two webpack fixes added new fixtures, so the retrieval denominator stays at four.
+
+| Text view | Bytes | Output tokens | Existing targets |
+|---|---:|---:|---:|
+| Full | 5,318 | 1,393 | 4/4 |
+| Compact | 1,257 | 369 | 4/4 |
+| Tests only | 750 | 212 | 4/4 |
+
+The counts use `tiktoken==0.14.0` with `o200k_base` on stdout including newlines. This measures one command per case. A full agent turn also includes prompts, file reads, commands, test logs, cached inputs and generated tokens. The compact view can hide relevant paths. Check the omitted count before relying on it.
+
+A separate stress sample of three shared symbols produced 3,798 full, 217 compact and 235 tests-only tokens. The tests-only view can include more suggestions than the mixed view when no test is resolved. No retrieval score is assigned to that sample.
+
+```sh
+# Run at the repository root after cargo build --release
+python3 -B bench/js/context_probe.py --binary target/release/git-impact --fetch
+# With tiktoken available, add --tokens. Compare against a previous binary with
+# --baseline PATH, use --shared for the stress sample or --save DIR for stdout.
+```
+
+For the optional-use study, group A has ordinary tools. B and C have identical instructions and access to the previous and current binaries respectively. The sole additional instruction in both groups is
+
+> Optional CLI on PATH: git-impact blast-radius --symbol 'FILE#NAME' --max-depth 2 --resolved-only. Use it only if unclear callers or test coverage justify a dependency lookup. Skip it when the relevant tests and callers are already clear. Decide for yourself.
+
+Only C sets `GIT_IMPACT_COMPACT=1`. Agents can ignore the CLI. The repository skill is not loaded. Agent results count all assigned sessions including skips, with tool use reported separately. The historical study below required a lookup and used different builds.
+
+## Can an agent fix the issue? (Earlier study)
 
 Each session gets a clean, single-snapshot copy, the initial issue text, preinstalled dependencies and a four-minute budget. No project history, network, reference fixes or new tests are provided. Only existing production JavaScript files under `lib/` may change. Project-specific agent instructions are excluded from the webpack snapshots. Agents may run local tests and in-memory reproductions.
 

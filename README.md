@@ -23,6 +23,26 @@ Standard `git` commands (`git diff`, `git log`, `git blame`) were designed for h
 - **Proactive & Diff Blast Radius (`blast-radius`):** Scans the repository in parallel for references to changed symbols—or proactively before editing via `--symbol <name>`—and flags `candidate_tests`.
 - **Symbol & Line-Range History & Blame (`history`, `blame`):** Returns compact commit history or grouped commit ownership blame for an exact symbol or `--lines START:END`.
 
+## When to use it
+
+Use a lookup if its result could change what you inspect or test. A shared API or a re-export with unclear consumers is a good reason to query. Skip it for a local fix when you already know the affected code and test.
+
+```sh
+# A few candidate tests for a known definition
+git-impact blast-radius --symbol 'lib/helpers/throttle.js#throttle' --tests-only --limit 3 --resolved-only
+
+# Tests and callers from staged changes
+git-impact blast-radius --staged --compact --max-depth 2 --resolved-only
+```
+
+Compact views show at most **five paths and 2 KiB** by default. `--limit 1..50` sets the path limit. Both `--tests-only` and `--limit` imply `--compact`. The byte ceiling also applies to compact JSON. Each view stops at the last complete record that fits. `omitted` counts eligible paths hidden by those limits after filtering. The graph still runs over the selected snapshot.
+
+Resolved paths come before name-only guesses, with tests first within each group. Shorter paths win ties, followed by filename. A `+2` suffix means two file crossings. A question mark marks a name-only match. If no test is found, the top `[SUGGESTED]` hint appears before callers. Suggestions remain separate from graph evidence.
+
+Set `GIT_IMPACT_COMPACT=1` in an agent's environment to shorten text output from `blast-radius`. Use `--full` to see complete dependency chains. Plain `--json` keeps the existing schema even with that environment variable. Explicit compact JSON returns `symbols` (count), `omitted` and `entries` with `kind`, `file`, `evidence` and optional `depth`.
+
+On [six pinned JavaScript queries](bench/js/README.md#context-and-optional-use), compact text used 369 output tokens versus 1,393 for full text. Tests-only used 212. All four existing target tests stayed visible. Those counts cover CLI output only.
+
 ## Current behavior
 
 By default, `blast-radius` compares HEAD to the working tree including staged edits. `--staged` builds the graph from the index. `--range A..B` reads B, and `A...B` compares B with the merge base. A proactive `--symbol path#name` limits the starting definition to one repository-relative file.
@@ -159,8 +179,8 @@ mkdir -p ~/.codex/skills/git-impact && cp SKILL.md ~/.codex/skills/git-impact/
 ### 2. Instruction-File Harnesses (`AGENTS.md`, `CLAUDE.md`, Cursor, Windsurf, Cline)
 
 ```markdown
-- Before running tests or opening a PR, run `git-impact blast-radius --json` to see changed symbols, impacted callers, and `candidate_tests`.
-- Use `git-impact history <file> --symbol <Id> --json` instead of raw `git log -p` to understand why a function changed.
+- Decide whether an impact lookup would help. Skip it when the callers and tests are clear.
+- For uncertain dependencies, try `git-impact blast-radius --symbol 'FILE#NAME' --compact --resolved-only`. Use `--tests-only` to focus on tests. Expand only if needed.
 ```
 
 ### 3. Custom Agent Harnesses / CI Review Pipelines

@@ -1,42 +1,21 @@
 ---
 name: git-impact
-description: Semantic Git status, AST symbol diff, proactive/diff blast-radius analyzer, symbol history, and compact blame for AI agents.
+description: Optional Git dependency lookup for uncertain callers, indirect tests and symbol history in Rust, Python, JS/TS and Go.
 ---
 
 # git-impact
 
-Reason about Git state, symbol changes, and downstream blast radius in milliseconds.
+Decide whether a lookup will change your next step. Skip it for a local fix with known callers and an obvious test. No lookup is required before editing, testing or opening a PR.
 
-For CommonJS, query the defining file and local name. Inspect whole-module consumers separately from property reads. Treat dynamically selected exports as uncertain. Use candidate tests for prioritization. Always run the full suite before relying on coverage.
+For a shared API, re-export or unclear test path, start with one narrow query. Choose the smallest useful view.
 
-## Commands
+```sh
+git-impact blast-radius --symbol 'src/api.py#Worker.run' --tests-only --limit 3 --resolved-only
+git-impact blast-radius --symbol 'lib/client.js#send' --compact --max-depth 2 --resolved-only
+```
 
-1. **Compact repo status**:
-   ```bash
-   git-impact status --json
-   ```
-2. **Semantic AST diff** (`added`, `removed`, `modified`, `signature_changed`, `moved`):
-   ```bash
-   git-impact diff [--base HEAD|main] [--range A..B] [--staged] --json
-   ```
-3. **Blast radius & candidate test discovery** (from current diff OR proactively before editing via `--symbol`):
-   ```bash
-   git-impact blast-radius [--base main] [--staged] --json
-   git-impact blast-radius --symbol validate_token --json
-   git-impact blast-radius --symbol 'pkg/auth.py#validate_token' --resolved-only --max-depth 3 --json
-   ```
-   Read `via`, `depth` and `evidence` for the strongest path. Check `imported_symbols` to distinguish direct imports from calls via another function. Name-only guesses are direct hints. Use `GIT_IMPACT_NO_CACHE=1` for a read-only scan. Use `--staged` for the index or `--range A..B` for the tree at B. Run the full suite before shipping.
-4. **Symbol or line-range commit history**:
-   ```bash
-   git-impact history <file> --symbol <QualifiedId> --limit 5 --json
-   git-impact history <file> --lines 10:40 --limit 5 --json
-   ```
-5. **Compact symbol or line-range blame summary** (grouped by commit owner):
-   ```bash
-   git-impact blame <file> --symbol <QualifiedId> --json
-   git-impact blame <file> --lines 10:40 --json
-   ```
+Use a repository-relative file and local symbol name. For a pending diff, omit `--symbol`. Select `--staged` or `--range A..B` if appropriate. Stop when you can choose the next test. Use `--full` for dependency chains only when needed.
 
-Pass `--repo <dir>` to target another directory. Supports Rust, Python, JS/TS/TSX, and Go.
+`+N` counts file crossings. A `?` marks a name-only match. `[SUGGESTED]` marks a search hint. Verify candidates and run relevant tests even if the report is empty.
 
-Prefer a qualified target such as `src/api.py#Worker.run`, `src/client.ts#Client.send` or `render/reader.go#Reader.Render`. When no tests resolve, inspect `suggested_tests` separately and validate the candidates. Raise `--max-depth` if callers cross modules.
+For other questions, choose a single command such as `git-impact status`, `git-impact diff --staged`, `git-impact history FILE --symbol ID --limit 3` or `git-impact blame FILE --lines 10:25`. Pass `--repo DIR` to select another checkout.
