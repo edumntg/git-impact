@@ -439,3 +439,89 @@ fn fallback_suggestions_stay_separate_bounded_and_snapshot_specific() {
     assert_eq!(staged.suggested_tests.len(), 1);
     assert_eq!(staged.suggested_tests[0].file, "testing/test_queue.py");
 }
+
+#[test]
+fn python_constructor_locals_do_not_leak_across_rebinding_or_scopes() {
+    let d=fixture(&[
+        ("worker.py","class Worker:\n    def run(self): pass\n"),
+        ("test_good.py","from worker import Worker as Job\ndef test_run():\n    w = Job()\n    w.run()\n"),
+        ("test_rebound.py","from worker import Worker\ndef test_run():\n    w=Worker()\n    w=other()\n    w.run()\n"),
+        ("test_other.py","from worker import Worker\ndef setup():\n    w=Worker()\ndef test_run(w):\n    w.run()\n"),
+    ]);
+    assert_eq!(
+        trace(&d, "worker.py#Worker.run", 1).candidate_tests,
+        ["test_good.py"]
+    );
+}
+
+#[test]
+fn go_receiver_edges_respect_type_package_and_call_chain() {
+    let d=fixture(&[
+        ("go.mod","module example.org/shop\n"),
+        ("pkg/worker.go","package billing\ntype Worker struct{}\nfunc(w *Worker) run(){}\nfunc(w *Worker) Public(){ w.run() }\n"),
+        ("pkg/api_test.go","package billing\nfunc TestCall(){ w := &Worker{}; w.Public() }\n"),
+        ("pkg/value_test.go","package billing\nfunc TestCall(){ (Worker{}).run() }\n"),
+        ("pkg/wrong_test.go","package billing\ntype Other struct{}\nfunc(o Other) run(){}\nfunc TestOther(){ o:=Other{}; o.run() }\n"),
+        ("other/wrong_test.go","package billing\nfunc TestOther(){ w:=Worker{}; w.run() }\n"),
+        ("ext/worker_test.go","package ext\nimport b \"example.org/shop/pkg\"\nfunc TestCall(){ w:=b.Worker{};w.Public() }\n"),
+    ]);
+    assert_eq!(
+        trace(&d, "pkg/worker.go#Worker.run", 1).candidate_tests,
+        ["ext/worker_test.go", "pkg/api_test.go", "pkg/value_test.go"]
+    );
+}
+
+#[test]
+fn typescript_defaults_this_and_constructor_aliases_reach_colocated_tests() {
+    let d=fixture(&[
+        ("src/worker/index.ts","export class Job { step() {} run(){ this.step() } } export default Job;\nexport class Other { step() {} }"),
+        ("src/worker/test.ts","import W from './index.js'; const worker = new W(); worker.run();"),
+        ("src/named.spec.ts","import * as w from './worker'; new w.Job().step()"),
+        ("other.test.ts","import { Other } from './src/worker/index'; const j = new Other(); j.step();"),
+        ("unknown.test.ts","import W from './src/worker/index'; function check(j: unknown){ j.step(); }"),
+    ]);
+    assert_eq!(
+        trace(&d, "src/worker/index.ts#Job.step", 1).candidate_tests,
+        ["src/named.spec.ts", "src/worker/test.ts"]
+    );
+}
+
+#[test]
+fn js_reassignments_and_nested_scopes_are_not_constructor_evidence() {
+    let d = fixture(&[
+        ("worker.js", "export class Worker { run() {} }"),
+        (
+            "good.test.js",
+            "import {Worker as W} from './worker.js'; new W().run()",
+        ),
+        (
+            "bad.test.js",
+            "import {Worker as W} from './worker.js'; let w=new W(); w=other; w.run();",
+        ),
+        (
+            "shadow.test.js",
+            "import {Worker as W} from './worker.js'; let w=new W(); const f = w => w.run();",
+        ),
+    ]);
+    assert_eq!(
+        trace(&d, "worker.js#Worker.run", 1).candidate_tests,
+        ["good.test.js"]
+    );
+}
+
+#[test]
+fn suggestions_use_matching_language_and_never_claim_a_dependency() {
+    let d = fixture(&[
+        ("lib/transform.js", "export function transform() {}"),
+        (
+            "tests/transform.test.ts",
+            "const fn = load('transform'); fn();",
+        ),
+        ("tests/test_transform.py", "def test_transform(): pass"),
+        ("tests/transform_test.go", "package main"),
+    ]);
+    let r = trace(&d, "lib/transform.js#transform", 1);
+    assert!(r.candidate_tests.is_empty());
+    assert_eq!(r.suggested_tests.len(), 1);
+    assert_eq!(r.suggested_tests[0].file, "tests/transform.test.ts");
+}

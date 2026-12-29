@@ -2,6 +2,7 @@
 //! callers are separate edges. Only module crossings consume the depth budget.
 mod bindings;
 mod cache;
+mod receiver;
 mod suggestions;
 use self::bindings::Unit;
 use crate::ast::Lang;
@@ -131,6 +132,12 @@ fn module(file: &str, raw: &str, units: &Units, go_module: &str) -> Vec<String> 
                 return Vec::new();
             };
             paths.push(stem.clone());
+            if let Some(base) = stem.strip_suffix(".mjs") {
+                paths.push(format!("{base}.mts"));
+            }
+            if let Some(base) = stem.strip_suffix(".cjs") {
+                paths.push(format!("{base}.cts"));
+            }
             let base = stem.strip_suffix(".js").unwrap_or(&stem);
             for ext in ["ts", "tsx", "js", "jsx", "mjs", "mts", "cjs", "cts"] {
                 paths.push(format!("{base}.{ext}"));
@@ -223,49 +230,63 @@ impl Graph {
             packages.get(&(Path::new(file).parent().unwrap(), package.as_str()))
         });
         for r in &unit.refs {
-            if file.ends_with(".py") && !r.qualifier.is_empty() {
-                // Resolve class-qualified and immediate constructor calls, including
-                // aliases. A bare variable with an unknown type stays unresolved.
-                let receiver = r.qualifier.strip_suffix("()").unwrap_or(&r.qualifier);
-                if matches!(receiver, "self" | "cls") {
+            if !r.qualifier.is_empty() && !file.ends_with(".rs") {
+                let receiver = if !r.constructed.is_empty() {
+                    r.constructed.as_str()
+                } else if file.ends_with(".py") {
+                    r.qualifier.strip_suffix("()").unwrap_or(&r.qualifier)
+                } else {
+                    &r.qualifier
+                };
+                let implicit = if file.ends_with(".py") {
+                    matches!(receiver, "self" | "cls")
+                } else {
+                    receiver == "this"
+                };
+                if implicit {
                     if let Some((class, _)) = r.owner.rsplit_once('.') {
-                        let id = format!("{class}.{}", r.name);
-                        self.connect(file, &id, file, &r.owner, r.line);
+                        self.connect(file, &format!("{class}.{}", r.name), file, &r.owner, r.line);
                         continue;
                     }
                 }
                 let id = format!("{receiver}.{}", r.name);
-                if unit.methods.contains(&id) {
+                if file.ends_with(".go") {
+                    if !r.constructed.is_empty() {
+                        if let Some(paths) = siblings.and_then(|members| members.get(id.as_str())) {
+                            for path in paths {
+                                self.connect(path, &id, file, &r.owner, r.line);
+                            }
+                        }
+                    }
+                } else if unit.methods.contains(&id) {
                     self.connect(file, &id, file, &r.owner, r.line);
                     continue;
                 }
                 if let Some((ns, class)) = receiver.rsplit_once('.') {
                     if let Some(sources) = namespaces.get(ns) {
                         for source in sources {
-                            self.connect(
-                                source,
-                                &format!("{class}.{}", r.name),
-                                file,
-                                &r.owner,
-                                r.line,
-                            );
+                            let method = format!("{class}.{}", r.name);
+                            if units[source].methods.contains(&method) {
+                                self.connect(source, &method, file, &r.owner, r.line);
+                            }
                         }
                     }
                 }
-                // Bind an imported class alias through the same module resolver.
                 for binding in unit
                     .imports
                     .iter()
                     .filter(|b| !b.remote.is_empty() && b.local == receiver)
                 {
                     for source in module(file, &binding.module, units, go_module) {
-                        self.connect(
-                            &source,
-                            &format!("{}.{}", binding.remote, r.name),
-                            file,
-                            &r.owner,
-                            r.line,
-                        );
+                        let class = if binding.remote == "default" {
+                            units[&source].default.as_deref().unwrap_or("default")
+                        } else {
+                            &binding.remote
+                        };
+                        let method = format!("{class}.{}", r.name);
+                        if units[&source].methods.contains(&method) {
+                            self.connect(&source, &method, file, &r.owner, r.line);
+                        }
                     }
                 }
             }
@@ -468,7 +489,7 @@ pub(crate) fn trace(
             let members = packages
                 .entry((Path::new(path).parent().unwrap(), package))
                 .or_default();
-            for name in &unit.definitions {
+            for name in unit.definitions.iter().chain(&unit.methods) {
                 members.entry(name).or_default().push(path);
             }
         }
@@ -493,7 +514,7 @@ pub(crate) fn trace(
         }
         for f in &roots {
             let id = change.id.replace("::", ".");
-            if f.ends_with(".py") && id.contains('.') {
+            if !f.ends_with(".rs") && id.contains('.') {
                 queue.push_back(((f.clone(), id), vec![f.clone()], false));
             } else {
                 queue.push_back(((f.clone(), name.clone()), vec![f.clone()], false));
