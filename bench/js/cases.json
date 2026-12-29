@@ -1,0 +1,58 @@
+[
+  {
+    "issue": "11338",
+    "project": "axios/axios",
+    "base": "70ce9c80ef54d7b7599ab5c821e51a6287bc4c4a",
+    "fix": "c69b6de5716bafd818fb78c8f5684ec28fc46265",
+    "symbol": "lib/helpers/throttle.js#throttle",
+    "targets": [
+      "tests/unit/helpers/throttle.test.js"
+    ]
+  },
+  {
+    "issue": "21677",
+    "project": "eslint/eslint",
+    "base": "1841d61e3122946a520ee61242c760631cacb1b2",
+    "fix": "7e5c8a9cb386281277ca0c871df2586fd1ba0a5e",
+    "symbol": "lib/rules/no-unused-private-class-members.js#isWriteOnlyAssignment",
+    "targets": [
+      "tests/lib/rules/no-unused-private-class-members.js"
+    ]
+  },
+  {
+    "issue": "11145",
+    "project": "axios/axios",
+    "base": "7a148cf691d39093bcc64e1203e067fa04c89f59",
+    "fix": "d0b4227ce75fd93ff069aecda4b45361db4371cb",
+    "symbol": "lib/core/AxiosError.js#AxiosError.toJSON",
+    "targets": [
+      "tests/unit/core/AxiosError.test.js"
+    ]
+  },
+  {
+    "issue": "21733",
+    "project": "eslint/eslint",
+    "base": "84cec0334ce68939e00dd906403cbfab50206c11",
+    "fix": "5290c35d52d94dc10106ee2e987ffc35a2181e1c",
+    "symbol": "lib/rules/constructor-super.js#isSatisfiedInEveryPath",
+    "targets": [
+      "tests/lib/rules/constructor-super.js"
+    ]
+  },
+  {
+    "issue": "24500",
+    "project": "webpack/webpack",
+    "base": "b49657cb1249e0c60fcc24a9d6d73cb1e52ddd70",
+    "fix": "7274366e90ab79d371d1d936a0badb65372c94f4",
+    "symbol": "lib/javascript/syntax-printer.js#createNodePrinter",
+    "targets": []
+  },
+  {
+    "issue": "24593",
+    "project": "webpack/webpack",
+    "base": "4adac805a9905d370ae399fcb76af7fc5389b70c",
+    "fix": "aa368b6e05a20a622743fee96253262b1ec0b123",
+    "symbol": "lib/dependencies/esm/ESMExportImportedSpecifierDependency.js#ESMExportImportedSpecifierDependency",
+    "targets": []
+  }
+]
