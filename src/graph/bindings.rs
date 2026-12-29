@@ -4,7 +4,7 @@
 pub(super) mod commonjs;
 use crate::ast::Lang;
 use anyhow::{Context, Result};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::Node;
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -18,6 +18,8 @@ pub(super) struct Unit {
     pub refs: Vec<Reference>,
     pub test: bool,
     pub default: Option<String>,
+    // Public property -> local binding for an ES default object literal.
+    pub default_members: BTreeMap<String, String>,
     pub package: Option<String>,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -82,6 +84,43 @@ impl Unit {
             .is_some_and(|v| v.kind() == "wildcard_import")
         {
             self.bind(from, "*", "*", n);
+        }
+    }
+
+    fn default_object(&mut self, object: Node, src: &str) {
+        let mut cursor = object.walk();
+        for item in object.named_children(&mut cursor) {
+            match item.kind() {
+                "shorthand_property_identifier" => {
+                    let name = text(item, src);
+                    self.default_members.insert(name.into(), name.into());
+                }
+                "method_definition" => {
+                    let name = field(item, "name", src);
+                    self.default_members.insert(name.into(), name.into());
+                }
+                "pair" => {
+                    let Some(key) = item.child_by_field_name("key") else {
+                        continue;
+                    };
+                    if !matches!(key.kind(), "property_identifier" | "string") {
+                        self.default_members.clear();
+                        continue;
+                    }
+                    let name = unquote(text(key, src));
+                    self.default_members.remove(name);
+                    if let Some(value) = item
+                        .child_by_field_name("value")
+                        .filter(|v| v.kind() == "identifier")
+                    {
+                        self.default_members
+                            .insert(name.into(), text(value, src).into());
+                    }
+                }
+                // A later spread may overwrite every earlier binding.
+                "spread_element" => self.default_members.clear(),
+                _ => {}
+            }
         }
     }
 
@@ -195,12 +234,19 @@ impl Unit {
                 return self.javascript(n, src, unquote(field(n, "source", src)));
             }
             "export_statement" if n.children(&mut n.walk()).any(|v| v.kind() == "default") => {
-                let name = n
-                    .child_by_field_name("declaration")
-                    .map(|v| field(v, "name", src))
-                    .unwrap_or_else(|| field(n, "value", src));
-                if !name.is_empty() {
-                    self.default = Some(name.into());
+                if let Some(object) = n
+                    .child_by_field_name("value")
+                    .filter(|v| v.kind() == "object")
+                {
+                    self.default_object(object, src);
+                } else {
+                    let name = n
+                        .child_by_field_name("declaration")
+                        .map(|v| field(v, "name", src))
+                        .unwrap_or_else(|| field(n, "value", src));
+                    if !name.is_empty() {
+                        self.default = Some(name.into());
+                    }
                 }
             }
             "use_declaration" => {

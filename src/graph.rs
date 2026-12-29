@@ -288,6 +288,12 @@ impl Graph {
                     .filter(|b| !b.remote.is_empty() && b.local == receiver)
                 {
                     for source in module(file, &binding.module, units, go_module) {
+                        if binding.remote == "default" {
+                            if let Some(local) = units[&source].default_members.get(&r.name) {
+                                self.connect(&source, local, file, &r.owner, r.line);
+                                continue;
+                            }
+                        }
                         let class = if binding.remote == "default" || binding.remote == REQUIRE {
                             units[&source].default.as_deref().unwrap_or("default")
                         } else {

@@ -31,9 +31,9 @@ Each session gets a clean, single-snapshot copy, the initial issue text, preinst
 
 - A uses ordinary shell and editing tools.
 - B also uses the baseline git-impact.
-- C uses the current git-impact with the same instructions as B.
+- C uses the [CommonJS build](https://github.com/edumntg/git-impact/commit/02078a4032cd82d3cc3646135f66d992aa503033) with the same instructions as B.
 
-The tool prompt asks for a two-hop resolved query on a relevant symbol of the agent's choice. The fixed symbols above are never supplied. Each case runs twice per arm. Sessions run serially with reversed ordering in the second round. The first round ran A/B before C. Treat time and cache differences cautiously.
+The tool prompt asks for a two-hop resolved query on a relevant symbol of the agent's choice. The fixed symbols above are never supplied. Each case runs twice per arm. Sessions run serially with reversed ordering in the second round. The first round ran A/B before C. One interrupted session hit the usage limit before it returned token counts and was restarted on a fresh copy. Only completed sessions are scored. Treat time and cache differences cautiously.
 
 A separate checkout receives only the patch and the upstream regression tests. A passing run must have a production patch and pass the following checks.
 
@@ -44,3 +44,14 @@ A separate checkout receives only the patch and the upstream regression tests. A
 
 Each check failed on the clean base and passed with the upstream production change. These are focused regressions. A passing patch can still have side effects elsewhere. Two repetitions on six selected issues cannot establish a general productivity gain.
 
+[Agent results and validation](https://github.com/edumntg/git-impact/pull/6) report elapsed agent time, tokens including cached inputs, estimated API equivalent, completed tool calls and verified fixes. The model was GPT-6 Luna with medium reasoning effort in Codex CLI 0.179.0. A session stays in its assigned group even if the agent skips the requested query. The evaluation clock excludes checkout preparation and independent grading.
+
+## Follow-up prompted by Axios
+
+In [Axios 11145](https://github.com/axios/axios/issues/11145), agents also queried the serializer helper in `utils.js`. The baseline and the CommonJS build suggested the error test but missed the import path. A separate fix follows static properties and aliases of ES default object literals. Replaying the same query now reaches `lib/core/AxiosError.js` and then `tests/unit/core/AxiosError.test.js`. All six original candidate lists remain unchanged.
+
+```sh
+python3 bench/js/probe.py --binary target/release/git-impact --fetch --axios-helper
+```
+
+The follow-up uses the final build for two more sessions per Axios issue. Keep these four runs separate from the original 36. This query was chosen after observing the agents.

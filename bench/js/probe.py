@@ -59,12 +59,20 @@ def main():
     source.add_argument("--snapshots", type=Path, help="Use existing checkouts named by issue number")
     parser.add_argument("--binary", default="git-impact")
     parser.add_argument("--issue", choices=[c["issue"] for c in CASES], action="append")
+    parser.add_argument("--axios-helper", action="store_true",
+                        help="Run the separate Axios utility query from the agent study")
     args = parser.parse_args()
+    if args.axios_helper and args.issue:
+        parser.error("Run the follow-up query separately from the initial cases")
     binary = shutil.which(args.binary)
     if not binary:
         parser.error(f"Executable not found: {args.binary}")
     writer = None
     for case in CASES:
+        if args.axios_helper:
+            if case["issue"] != "11145":
+                continue
+            case = dict(case, symbol="lib/utils.js#toJSONObject")
         if args.issue and case["issue"] not in args.issue:
             continue
         with tempfile.TemporaryDirectory() as tmp:

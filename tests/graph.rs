@@ -658,3 +658,44 @@ fn commonjs_local_reexport_preserves_the_whole_value() {
         ["forward.test.js"]
     );
 }
+
+#[test]
+fn default_object_member_reaches_axios_style_instance_test() {
+    let d=fixture(&[
+        ("lib/utils.js","const toJSONObject = o => o; const other = () => {}; export default {toJSONObject, copy:toJSONObject, other};"),
+        ("lib/core/Problem.js","import tools from '../utils.js'; class Problem { toJSON(){return tools.toJSONObject(this.config)} } export default Problem;"),
+        ("tests/core.test.js","import Problem from '../lib/core/Problem.js'; const error=new Problem(); error.toJSON();"),
+        ("alias.test.js","import u from './lib/utils'; u.copy({});"),
+        ("wrong.test.js","import u from './lib/utils'; u.other();"),
+        ("computed.test.js","import u from './lib/utils'; u[key]();"),
+    ]);
+    assert_eq!(
+        trace(&d, "lib/utils.js#toJSONObject", 1).candidate_tests,
+        ["alias.test.js"]
+    );
+    let r = trace(&d, "lib/utils.js#toJSONObject", 2);
+    assert_eq!(r.candidate_tests, ["alias.test.js", "tests/core.test.js"]);
+    let target = r
+        .impacted_files
+        .iter()
+        .find(|f| f.file == "tests/core.test.js")
+        .unwrap();
+    assert_eq!(
+        target.via,
+        ["lib/utils.js", "lib/core/Problem.js", "tests/core.test.js"]
+    );
+}
+
+#[test]
+fn later_export_keys_and_spreads_can_hide_earlier_default_bindings() {
+    let d=fixture(&[
+        ("utils.ts","const hidden=()=>0, keep=()=>1; export default { hidden, ...opts, keep, old: hidden, old: 42 };"),
+        ("hidden.test.ts","import api from './utils'; api.hidden(); api.old();"),
+        ("keep.test.ts","import api from './utils'; api.keep();"),
+    ]);
+    assert!(trace(&d, "utils.ts#hidden", 1).candidate_tests.is_empty());
+    assert_eq!(
+        trace(&d, "utils.ts#keep", 1).candidate_tests,
+        ["keep.test.ts"]
+    );
+}

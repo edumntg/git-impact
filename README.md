@@ -40,6 +40,8 @@ git-impact blast-radius --symbol 'lib/rules/no-unused-private-class-members.js#i
 
 The two ESLint tests in the [JavaScript benchmark](bench/js/README.md) now have import paths. Earlier versions returned them as suggestions. Computed keys, dynamic paths, reassigned exports and shadowed bindings remain uncertain. Files ending in `.unittest.js` also count as tests.
 
+For ES default object literals, `export default { copy: serialize }` connects `utils.copy()` to the local `serialize` definition. In Axios this allows a two-hop query from `lib/utils.js#toJSONObject` to reach the AxiosError unit test. See [agent outcomes and limits](https://github.com/edumntg/git-impact/pull/6).
+
 ### Reading the results
 
 Each hit includes `depth`, an example file path in `via` and the strongest `evidence`. For example, a two-hop change may reach `tests/test_api.py` via `pkg/billing.py → pkg/service.py → tests/test_api.py`. Use `--resolved-only` to keep import and package paths and exclude direct name-only guesses. Guesses never propagate.
