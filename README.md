@@ -46,6 +46,20 @@ Candidate tests are a starting point. A static import can be unused. Shadowing, 
 
 **Verification** · [Graph and snapshot tests](tests/graph.rs) · [Regression cases](tests/reliability.rs) · [CI runs](https://github.com/edumntg/git-impact/actions/workflows/test.yml)
 
+### Following a Python method
+
+```bash
+git-impact blast-radius --symbol 'src/service.py#Worker._validate' --max-depth 1 --resolved-only
+git-impact blast-radius --symbol 'src/service.py#Worker._validate' --max-depth 3 --json
+```
+
+Qualified queries keep same-named methods on different classes separate. The graph follows local `self` and `cls` calls, imported class aliases and direct calls such as `Worker().run()`. Each file crossing consumes one level. Dynamic receiver types can still hide callers.
+
+When no test is reached, a Python query also searches test paths and whole identifiers for module, symbol and caller clues in the selected snapshot. At most five ranked paths appear under `[SUGGESTED]` or `suggested_tests` with reasons. These hints never enter `impacted_files` or `candidate_tests`. Inspect a hint before choosing a test. An empty graph does not prove a change is safe.
+
+[Graph regressions](tests/graph.rs) · [CI](https://github.com/edumntg/git-impact/actions/workflows/test.yml)
+
+
 ## Measuring output
 
 The fixture produced 4,498 bytes with `git diff -U0`, 3,330 for the symbol diff and 9,340 for the JSON impact report. Compare the symbol summary with `git diff -U0`. The full impact report can be larger because it adds references and test paths.

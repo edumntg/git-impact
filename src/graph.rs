@@ -2,9 +2,10 @@
 //! callers are separate edges. Only module crossings consume the depth budget.
 mod bindings;
 mod cache;
+mod suggestions;
 use self::bindings::Unit;
 use crate::ast::Lang;
-use crate::impact::{ImpactedFile, SymbolChange};
+use crate::impact::{ImpactedFile, SymbolChange, TestSuggestion};
 use anyhow::{Context, Result};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -222,6 +223,52 @@ impl Graph {
             packages.get(&(Path::new(file).parent().unwrap(), package.as_str()))
         });
         for r in &unit.refs {
+            if file.ends_with(".py") && !r.qualifier.is_empty() {
+                // Resolve class-qualified and immediate constructor calls, including
+                // aliases. A bare variable with an unknown type stays unresolved.
+                let receiver = r.qualifier.strip_suffix("()").unwrap_or(&r.qualifier);
+                if matches!(receiver, "self" | "cls") {
+                    if let Some((class, _)) = r.owner.rsplit_once('.') {
+                        let id = format!("{class}.{}", r.name);
+                        self.connect(file, &id, file, &r.owner, r.line);
+                        continue;
+                    }
+                }
+                let id = format!("{receiver}.{}", r.name);
+                if unit.methods.contains(&id) {
+                    self.connect(file, &id, file, &r.owner, r.line);
+                    continue;
+                }
+                if let Some((ns, class)) = receiver.rsplit_once('.') {
+                    if let Some(sources) = namespaces.get(ns) {
+                        for source in sources {
+                            self.connect(
+                                source,
+                                &format!("{class}.{}", r.name),
+                                file,
+                                &r.owner,
+                                r.line,
+                            );
+                        }
+                    }
+                }
+                // Bind an imported class alias through the same module resolver.
+                for binding in unit
+                    .imports
+                    .iter()
+                    .filter(|b| !b.remote.is_empty() && b.local == receiver)
+                {
+                    for source in module(file, &binding.module, units, go_module) {
+                        self.connect(
+                            &source,
+                            &format!("{}.{}", binding.remote, r.name),
+                            file,
+                            &r.owner,
+                            r.line,
+                        );
+                    }
+                }
+            }
             if r.qualifier.is_empty() {
                 if let Some(sources) = siblings.and_then(|members| members.get(r.name.as_str())) {
                     for source in sources {
@@ -281,10 +328,23 @@ fn library_name(manifest: &str) -> Option<String> {
 // example, a change to quote_plus also reaches users of urlencode.
 fn local_names(root: &Unit, symbol: &str) -> BTreeSet<String> {
     let mut names = BTreeSet::from([symbol.to_owned()]);
+    if !symbol.contains('.') {
+        names.extend(
+            root.methods
+                .iter()
+                .filter(|s| s.rsplit_once('.').is_some_and(|(_, m)| m == symbol))
+                .cloned(),
+        );
+    }
     loop {
         let count = names.len();
         for r in &root.refs {
-            if r.qualifier.is_empty() && !r.owner.is_empty() && names.contains(&r.name) {
+            let owned = r.owner.rsplit_once('.').is_some_and(|(class, _)| {
+                matches!(r.qualifier.as_str(), "self" | "cls")
+                    && names.contains(&format!("{class}.{}", r.name))
+            });
+            if !r.owner.is_empty() && (owned || (r.qualifier.is_empty() && names.contains(&r.name)))
+            {
                 names.insert(r.owner.clone());
             }
         }
@@ -300,7 +360,7 @@ pub(crate) fn trace(
     changes: &[SymbolChange],
     max_depth: usize,
     resolved_only: bool,
-) -> Result<Vec<ImpactedFile>> {
+) -> Result<(Vec<ImpactedFile>, Vec<TestSuggestion>)> {
     let go_module = files
         .iter()
         .find(|(name, _)| name == "go.mod")
@@ -336,9 +396,10 @@ pub(crate) fn trace(
         .transpose()?;
     let names = root
         .as_ref()
-        .map(|unit| local_names(unit, &changes[0].name));
+        .map(|unit| local_names(unit, &changes[0].id.replace("::", ".")));
     let mut units: Units = files
-        .into_par_iter()
+        .par_iter()
+        .map(|(p, s)| (p.clone(), s.as_str()))
         .filter(|(p, _)| p != "go.mod" && p != "Cargo.toml")
         .map(|(file, source)| {
             let lang = Lang::from_path(Path::new(&file)).context("Unsupported source")?;
@@ -347,13 +408,14 @@ pub(crate) fn trace(
                     Lang::Python => {
                         source.contains("import")
                             && source.contains(stem)
-                            && (names
-                                .as_ref()
-                                .is_some_and(|names| names.iter().any(|n| source.contains(n)))
-                                || source.split("import").skip(1).any(|s| {
-                                    s.trim_start_matches(|c: char| c.is_whitespace() || c == '\\')
-                                        .starts_with('*')
-                                }))
+                            && (names.as_ref().is_some_and(|names| {
+                                names
+                                    .iter()
+                                    .any(|n| source.contains(n.split('.').next().unwrap()))
+                            }) || source.split("import").skip(1).any(|s| {
+                                s.trim_start_matches(|c: char| c.is_whitespace() || c == '\\')
+                                    .starts_with('*')
+                            }))
                     }
                     Lang::Go | Lang::Rust => false,
                     _ => source.contains(".py"),
@@ -362,7 +424,7 @@ pub(crate) fn trace(
                     return Ok((file, Unit::default()));
                 }
             }
-            let mut unit = cache.parse(&file, &source, lang)?;
+            let mut unit = cache.parse(&file, source, lang)?;
             if lang == Lang::Rust {
                 if let Some(name) = &library {
                     for path in unit
@@ -430,7 +492,17 @@ pub(crate) fn trace(
             roots.extend(change.moved_from.iter().cloned());
         }
         for f in &roots {
-            queue.push_back(((f.clone(), name.clone()), vec![f.clone()], false));
+            let id = change.id.replace("::", ".");
+            if f.ends_with(".py") && id.contains('.') {
+                queue.push_back(((f.clone(), id), vec![f.clone()], false));
+            } else {
+                queue.push_back(((f.clone(), name.clone()), vec![f.clone()], false));
+                for method in &units[f].methods {
+                    if method.rsplit_once('.').is_some_and(|(_, m)| m == name) {
+                        queue.push_back(((f.clone(), method.clone()), vec![f.clone()], false));
+                    }
+                }
+            }
         }
         if !resolved_only {
             queue.push_back((
@@ -489,7 +561,12 @@ pub(crate) fn trace(
             }
         }
     }
-    Ok(hits
+    let suggested = if !hits.keys().any(|p| units[p].test) {
+        suggestions::expand(&files, changes, &units)
+    } else {
+        Vec::new()
+    };
+    let impacted = hits
         .into_iter()
         .map(|(file, hit)| {
             let (guessed, depth, via) = hit.best.unwrap();
@@ -504,5 +581,6 @@ pub(crate) fn trace(
                 match_lines: hit.lines.into_iter().take(10).collect(),
             }
         })
-        .collect())
+        .collect();
+    Ok((impacted, suggested))
 }

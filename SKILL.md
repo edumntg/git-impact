@@ -38,3 +38,5 @@ Use candidate tests for prioritization. Always run the full suite before relying
    ```
 
 Pass `--repo <dir>` to target another directory. Supports Rust, Python, JS/TS/TSX, and Go.
+
+Prefer a qualified Python target such as `src/api.py#Worker.run`. When no tests resolve, inspect `suggested_tests` separately and validate the candidates. Raise `--max-depth` if callers cross modules.

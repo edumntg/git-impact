@@ -359,3 +359,83 @@ fn new_module_shadows_cached_lib_import_without_reparsing_callers() {
         .candidate_tests
         .is_empty());
 }
+
+#[test]
+fn method_queries_propagate_self_cls_and_alias_calls_without_merging_classes() {
+    let d=fixture(&[
+        ("api.py","class A:\n    def _check(self): return 1\n    def run(self): return self._check()\nclass B:\n    def _check(self): return 2\n    def run(self): return self._check()\nclass C:\n    @classmethod\n    def check(cls): pass\n    @classmethod\n    def go(cls): return cls.check()\n"),
+        ("tests/test_a.py","from api import A as Alias\nAlias().run()\n"),
+        ("tests/test_b.py","from api import B\nB().run()\n"),
+        ("tests/test_c.py","import api as mod\nmod.C.go()\n"),
+        ("tests/test_unrelated.py","from api import A\nprint(A)\n"),
+    ]);
+    for (symbol, expected) in [
+        ("A._check", "tests/test_a.py"),
+        ("B._check", "tests/test_b.py"),
+        ("C.check", "tests/test_c.py"),
+    ] {
+        let r = trace(&d, &format!("api.py#{symbol}"), 1);
+        assert_eq!(r.candidate_tests, [expected]);
+        assert!(r.suggested_tests.is_empty());
+        assert_eq!(r.impacted_files[0].depth, 1);
+    }
+}
+
+#[test]
+fn wrapper_calls_propagate_across_modules_and_obey_explicit_depth() {
+    let d=fixture(&[
+        ("domain.py","class Engine:\n    def _step(self): return 1\n    def start(self): return self._step()\n"),
+        ("service.py","from domain import Engine\ndef run(): return Engine().start()\n"),
+        ("tests/test_app.py","from service import run\nrun()\n"),
+    ]);
+    assert!(trace(&d, "domain.py#Engine._step", 1)
+        .candidate_tests
+        .is_empty());
+    let r = trace(&d, "domain.py#Engine._step", 2);
+    assert_eq!(r.candidate_tests, ["tests/test_app.py"]);
+    let hit = r.impacted_files.iter().find(|h| h.is_test).unwrap();
+    assert_eq!(hit.via, ["domain.py", "service.py", "tests/test_app.py"]);
+}
+
+#[test]
+fn fallback_suggestions_stay_separate_bounded_and_snapshot_specific() {
+    let d=fixture(&[
+        ("src/queue.py","class Queue:\n    def _transfer(self): pass\n    def dispatch(self): self._transfer()\n"),
+        ("testing/test_queue.py","def test_queue(bus): bus.dispatch()\n"),
+        ("tests/test_noise.py","def test_noisy(): redispatch()\n"),
+        ("other.py","def dispatch(): pass\n"),
+    ]);
+    git(d.path(), &["add", "."]);
+    git(d.path(), &["commit", "-qm", "initial"]);
+    let first = trace(&d, "src/queue.py#Queue._transfer", 1);
+    assert!(first.impacted_files.is_empty() && first.candidate_tests.is_empty());
+    assert_eq!(first.suggested_tests.len(), 1);
+    assert_eq!(first.suggested_tests[0].file, "testing/test_queue.py");
+    assert!(first.suggested_tests[0]
+        .reasons
+        .iter()
+        .any(|s| s.contains("dispatch")));
+    fs::remove_file(d.path().join("testing/test_queue.py")).unwrap();
+    for i in 0..8 {
+        fs::write(
+            d.path().join(format!("tests/test_{i}.py")),
+            "obj.dispatch()\n",
+        )
+        .unwrap();
+    }
+    let changed = trace(&d, "src/queue.py#Queue._transfer", 1);
+    assert_eq!(changed.suggested_tests.len(), 5);
+    assert_eq!(changed.suggested_tests[0].file, "tests/test_0.py");
+    let staged = blast_radius(
+        d.path(),
+        None,
+        None,
+        true,
+        &["src/queue.py#Queue._transfer".into()],
+        1,
+        true,
+    )
+    .unwrap();
+    assert_eq!(staged.suggested_tests.len(), 1);
+    assert_eq!(staged.suggested_tests[0].file, "testing/test_queue.py");
+}
